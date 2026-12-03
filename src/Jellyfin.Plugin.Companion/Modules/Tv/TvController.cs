@@ -48,6 +48,15 @@ public sealed class TvController : ControllerBase
         return Ok(_catalog.GetStatus(user));
     }
 
+    [HttpGet("diagnostics")]
+    public async Task<ActionResult<TvDiagnosticsResponse>> GetDiagnostics()
+    {
+        if (!IsTvApiEnabled()) return NotFound();
+        var user = await ResolveUserAsync().ConfigureAwait(false);
+        if (user is null) return Unauthorized();
+        return Ok(_catalog.GetDiagnostics(user));
+    }
+
     [HttpGet("home")]
     public async Task<ActionResult<TvHomeResponse>> GetHome([FromQuery] int limit = 20)
     {
@@ -64,12 +73,33 @@ public sealed class TvController : ControllerBase
         [FromQuery] int limit = 60,
         [FromQuery] string sort = "recent",
         [FromQuery] string? genre = null,
-        [FromQuery] int? year = null)
+        [FromQuery] int? year = null,
+        [FromQuery] bool? unwatched = null,
+        [FromQuery] bool? favorite = null,
+        [FromQuery] string? studio = null,
+        [FromQuery] string? country = null,
+        [FromQuery] string? person = null,
+        [FromQuery(Name = "min_rating")] double? minRating = null,
+        [FromQuery] string? media = null)
     {
         if (!IsTvApiEnabled()) return NotFound();
         var user = await ResolveUserAsync().ConfigureAwait(false);
         if (user is null) return Unauthorized();
-        var result = _catalog.GetCatalog(user, kind, offset, limit, sort, genre, year);
+        var result = _catalog.GetCatalog(
+            user,
+            kind,
+            offset,
+            limit,
+            sort,
+            genre,
+            year,
+            unwatched,
+            favorite,
+            studio,
+            country,
+            person,
+            minRating,
+            media);
         return result is null ? BadRequest("Unsupported catalog kind.") : Ok(result);
     }
 
@@ -136,6 +166,26 @@ public sealed class TvController : ControllerBase
         if (user is null) return Unauthorized();
 
         var (response, statusCode, error) = _catalog.ReportPlayback(user, request, cancellationToken);
+        return statusCode switch
+        {
+            200 => Ok(response),
+            404 => NotFound(error),
+            _ => BadRequest(error),
+        };
+    }
+
+    [HttpPost("items/{id}/user-data")]
+    public async Task<ActionResult<TvUserDataUpdateResponse>> UpdateUserData(
+        [FromRoute] string id,
+        [FromBody] TvUserDataUpdateRequest? request,
+        CancellationToken cancellationToken = default)
+    {
+        if (!IsTvApiEnabled()) return NotFound();
+        var user = await ResolveUserAsync().ConfigureAwait(false);
+        if (user is null) return Unauthorized();
+        if (!Guid.TryParse(id, out var itemId) || itemId == Guid.Empty) return BadRequest("Invalid item id.");
+
+        var (response, statusCode, error) = _catalog.UpdateUserData(user, itemId, request, cancellationToken);
         return statusCode switch
         {
             200 => Ok(response),

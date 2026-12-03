@@ -14,6 +14,8 @@ using MediaBrowser.Controller.Entities.Audio;
 using MediaBrowser.Controller.Entities.Movies;
 using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.Persistence;
+using MediaBrowser.Controller.Playlists;
 using MediaBrowser.Controller.Providers;
 using MediaBrowser.Model.Dto;
 using MediaBrowser.Model.Entities;
@@ -51,6 +53,7 @@ public sealed partial class TvCatalogService
     private readonly ILogger<TvCatalogService> _logger;
     private readonly TvEventHub? _eventHub;
     private readonly TvHandoffRegistry? _handoffRegistry;
+    private readonly IChapterRepository? _chapterRepository;
 
     public TvCatalogService(
         ILibraryManager libraryManager,
@@ -63,7 +66,8 @@ public sealed partial class TvCatalogService
         TvArtworkResolver artworkResolver,
         ILogger<TvCatalogService> logger,
         TvEventHub? eventHub = null,
-        TvHandoffRegistry? handoffRegistry = null)
+        TvHandoffRegistry? handoffRegistry = null,
+        IChapterRepository? chapterRepository = null)
     {
         _libraryManager = libraryManager;
         _userDataManager = userDataManager;
@@ -76,6 +80,7 @@ public sealed partial class TvCatalogService
         _logger = logger;
         _eventHub = eventHub;
         _handoffRegistry = handoffRegistry;
+        _chapterRepository = chapterRepository;
     }
 
     internal Task? LastRefreshTask { get; private set; }
@@ -195,14 +200,42 @@ public sealed partial class TvCatalogService
             IsVirtualItem = false,
         }) ?? [];
 
-        var latestAlbums = albumsRaw
-            .OfType<MusicAlbum>()
+        var allAlbums = albumsRaw.OfType<MusicAlbum>().ToArray();
+
+        var latestAlbums = allAlbums
             .OrderByDescending(item => item.DateCreated)
             .ThenBy(item => item.Name, StringComparer.OrdinalIgnoreCase)
             .Take(clampedLimit)
             .ToArray();
 
-        var recentlyPlayedAlbums = ResolveRecentlyPlayedAlbums(albumsRaw.OfType<MusicAlbum>().ToArray(), user, clampedLimit);
+        var audioTracks = allAlbums.Length > 0
+            ? (_libraryManager.GetItemList(new InternalItemsQuery
+            {
+                IncludeItemTypes = [BaseItemKind.Audio],
+                Recursive = true,
+                User = user,
+                IsVirtualItem = false,
+            }) ?? []).OfType<Audio>().ToArray()
+            : [];
+
+        var recentlyPlayedAlbums = ResolveRecentlyPlayedAlbums(allAlbums, audioTracks, user, clampedLimit);
+        var randomAlbums = ShuffleCopy(allAlbums).Take(clampedLimit).ToArray();
+        var topAlbums = ResolveTopAlbums(allAlbums, audioTracks, user, clampedLimit);
+
+        var playlistsRaw = _libraryManager.GetItemList(new InternalItemsQuery
+        {
+            IncludeItemTypes = [BaseItemKind.Playlist],
+            Recursive = true,
+            User = user,
+            IsVirtualItem = false,
+        }) ?? [];
+
+        var playlists = playlistsRaw
+            .OfType<Playlist>()
+            .OrderByDescending(item => item.DateCreated)
+            .ThenBy(item => item.Name, StringComparer.OrdinalIgnoreCase)
+            .Take(clampedLimit)
+            .ToArray();
 
         var seriesCache = new Dictionary<Guid, Series?>();
         var seasonCache = new Dictionary<Guid, Season?>();
@@ -230,6 +263,15 @@ public sealed partial class TvCatalogService
         var recentlyPlayedAlbumsShelf = recentlyPlayedAlbums
             .Select(entry => BuildSummaryItem(entry.Album, user, null, includePlayback: false, seriesCache, seasonCache, albumCache, artistCache))
             .ToArray();
+        var randomAlbumsShelf = randomAlbums
+            .Select(item => BuildSummaryItem(item, user, null, includePlayback: false, seriesCache, seasonCache, albumCache, artistCache))
+            .ToArray();
+        var topAlbumsShelf = topAlbums
+            .Select(entry => BuildSummaryItem(entry.Album, user, null, includePlayback: false, seriesCache, seasonCache, albumCache, artistCache))
+            .ToArray();
+        var playlistsShelf = playlists
+            .Select(item => BuildSummaryItem(item, user, null, includePlayback: false, seriesCache, seasonCache, albumCache, artistCache))
+            .ToArray();
 
         var revision = ComputeHomeRevision(
             _artworkIndex.Revision ?? string.Empty,
@@ -238,6 +280,7 @@ public sealed partial class TvCatalogService
             seriesRaw.Count,
             collectionsRaw.Count,
             albumsRaw.Count,
+            playlistsRaw.Count,
             continueEntries,
             latestMovies,
             latestEpisodes,
@@ -245,6 +288,8 @@ public sealed partial class TvCatalogService
             collections,
             latestAlbums,
             recentlyPlayedAlbums,
+            topAlbums,
+            playlists,
             user);
 
         return new TvHomeResponse
@@ -265,6 +310,9 @@ public sealed partial class TvCatalogService
                 Collections = collectionsShelf,
                 LatestAlbums = latestAlbumsShelf,
                 RecentlyPlayedAlbums = recentlyPlayedAlbumsShelf,
+                RandomAlbums = randomAlbumsShelf,
+                TopAlbums = topAlbumsShelf,
+                Playlists = playlistsShelf,
             },
         };
     }
@@ -276,65 +324,161 @@ public sealed partial class TvCatalogService
         int limit = 60,
         string? sort = "recent",
         string? genre = null,
-        int? year = null)
+        int? year = null,
+        bool? unwatched = null,
+        bool? favorite = null,
+        string? studio = null,
+        string? country = null,
+        string? person = null,
+        double? minRating = null,
+        string? media = null)
     {
         var normalizedKind = (kind ?? string.Empty).Trim().ToLowerInvariant();
         var safeOffset = Math.Max(0, offset);
         var safeLimit = Math.Clamp(limit, 1, 200);
 
-        if (normalizedKind == "music_genres")
+        switch (normalizedKind)
         {
-            return GetMusicGenresCatalog(user, safeOffset, safeLimit);
+            case "music_genres":
+                return GetMusicGenresCatalog(user, safeOffset, safeLimit);
+            case "video_genres":
+                return GetVideoGenresFacetCatalog(user, safeOffset, safeLimit, media);
+            case "years":
+                return GetVideoYearsFacetCatalog(user, safeOffset, safeLimit, media);
+            case "music_years":
+                return GetMusicYearsFacetCatalog(user, safeOffset, safeLimit);
+            case "studios":
+                return GetStudiosFacetCatalog(user, safeOffset, safeLimit, media);
+            case "countries":
+                return GetCountriesFacetCatalog(user, safeOffset, safeLimit, media);
+            case "directors":
+                return GetPeopleFacetCatalog(user, "directors", safeOffset, safeLimit, media, directorsOnly: true);
+            case "actors":
+                return GetPeopleFacetCatalog(user, "actors", safeOffset, safeLimit, media, directorsOnly: false);
         }
 
-        var itemKind = normalizedKind switch
+        BaseItemKind[]? itemKinds = normalizedKind switch
         {
-            "movies" => BaseItemKind.Movie,
-            "series" => BaseItemKind.Series,
-            "collections" => BaseItemKind.BoxSet,
-            "episodes" => BaseItemKind.Episode,
-            "albums" => BaseItemKind.MusicAlbum,
-            "artists" => BaseItemKind.MusicArtist,
-            "tracks" => BaseItemKind.Audio,
-            _ => (BaseItemKind?)null,
+            "movies" => [BaseItemKind.Movie],
+            "series" => [BaseItemKind.Series],
+            "collections" => [BaseItemKind.BoxSet],
+            "episodes" => [BaseItemKind.Episode],
+            "albums" => [BaseItemKind.MusicAlbum],
+            "artists" => [BaseItemKind.MusicArtist],
+            "tracks" => [BaseItemKind.Audio],
+            "playlists" => [BaseItemKind.Playlist],
+            "favorites" => ResolveFavoriteItemKinds(media),
+            _ => null,
         };
 
-        if (itemKind is null)
+        if (itemKinds is null)
         {
             return null;
         }
 
         var items = _libraryManager.GetItemList(new InternalItemsQuery
         {
-            IncludeItemTypes = [itemKind.Value],
+            IncludeItemTypes = itemKinds,
             Recursive = true,
             User = user,
             CollapseBoxSetItems = false,
             IsVirtualItem = false,
-            IsMissing = itemKind == BaseItemKind.Episode ? false : null,
+            IsMissing = normalizedKind == "episodes" ? false : null,
         }) ?? [];
 
+        var userDataCache = new Dictionary<Guid, UserItemData?>();
+        UserItemData? GetCachedUserData(BaseItem item)
+        {
+            if (userDataCache.TryGetValue(item.Id, out var existing))
+            {
+                return existing;
+            }
+
+            var loaded = GetUserDataSafe(user, item);
+            userDataCache[item.Id] = loaded;
+            return loaded;
+        }
+
         IEnumerable<BaseItem> filtered = items;
+
+        if (normalizedKind == "favorites")
+        {
+            filtered = filtered.Where(item => GetCachedUserData(item)?.IsFavorite == true);
+        }
+
         if (!string.IsNullOrWhiteSpace(genre))
         {
             var trimmedGenre = genre.Trim();
             filtered = filtered.Where(item =>
                 item.Genres is { Length: > 0 }
-                && item.Genres.Any(g => string.Equals(g, trimmedGenre, StringComparison.OrdinalIgnoreCase)));
+                && item.Genres.Any(g => string.Equals(g?.Trim(), trimmedGenre, StringComparison.OrdinalIgnoreCase)));
         }
 
         if (year.HasValue)
         {
-            filtered = filtered.Where(item => item.ProductionYear == year.Value);
+            filtered = filtered.Where(item => (item.ProductionYear ?? item.PremiereDate?.Year) == year.Value);
         }
 
-        var sorted = ApplySort(filtered, sort).ToArray();
+        if (unwatched.HasValue)
+        {
+            var wantUnwatched = unwatched.Value;
+            filtered = filtered.Where(item =>
+            {
+                var played = GetCachedUserData(item)?.Played ?? false;
+                return wantUnwatched ? !played : played;
+            });
+        }
+
+        if (favorite.HasValue && normalizedKind != "favorites")
+        {
+            var wantFavorite = favorite.Value;
+            filtered = filtered.Where(item =>
+            {
+                var isFav = GetCachedUserData(item)?.IsFavorite == true;
+                return wantFavorite ? isFav : !isFav;
+            });
+        }
+
+        if (!string.IsNullOrWhiteSpace(studio))
+        {
+            var trimmedStudio = studio.Trim();
+            filtered = filtered.Where(item =>
+                item.Studios is { Length: > 0 }
+                && item.Studios.Any(s => string.Equals(s?.Trim(), trimmedStudio, StringComparison.OrdinalIgnoreCase)));
+        }
+
+        if (!string.IsNullOrWhiteSpace(country))
+        {
+            var trimmedCountry = country.Trim();
+            filtered = filtered.Where(item =>
+                item.ProductionLocations is { Length: > 0 }
+                && item.ProductionLocations.Any(c => string.Equals(c?.Trim(), trimmedCountry, StringComparison.OrdinalIgnoreCase)));
+        }
+
+        if (!string.IsNullOrWhiteSpace(person))
+        {
+            var trimmedPerson = person.Trim();
+            filtered = filtered.Where(item =>
+                GetPeopleSafe(item).Any(p => !string.IsNullOrWhiteSpace(p.Name)
+                    && string.Equals(p.Name.Trim(), trimmedPerson, StringComparison.OrdinalIgnoreCase)));
+        }
+
+        if (minRating.HasValue)
+        {
+            var threshold = minRating.Value;
+            filtered = filtered.Where(item =>
+                item.CommunityRating.HasValue
+                && Math.Round((double)item.CommunityRating.Value, 1) >= threshold);
+        }
+
+        var filteredArray = filtered.ToArray();
+        var sorted = ApplySort(filteredArray, sort, user, GetCachedUserData).ToArray();
         var page = sorted.Skip(safeOffset).Take(safeLimit).ToArray();
         var seriesCache = new Dictionary<Guid, Series?>();
         var seasonCache = new Dictionary<Guid, Season?>();
         var albumCache = new Dictionary<Guid, MusicAlbum?>();
         var artistCache = new Dictionary<string, MusicArtist?>(StringComparer.OrdinalIgnoreCase);
-        var includePlayback = itemKind == BaseItemKind.Audio;
+        var includePlayback = normalizedKind == "tracks";
 
         return new TvCatalogResponse
         {
@@ -343,7 +487,7 @@ public sealed partial class TvCatalogService
             Limit = safeLimit,
             Total = sorted.Length,
             Items = page
-                .Select(item => BuildSummaryItem(item, user, null, includePlayback: includePlayback, seriesCache, seasonCache, albumCache, artistCache))
+                .Select(item => BuildSummaryItem(item, user, GetCachedUserData(item), includePlayback: includePlayback, seriesCache, seasonCache, albumCache, artistCache))
                 .ToArray(),
         };
     }
@@ -356,7 +500,7 @@ public sealed partial class TvCatalogService
         }
 
         var item = _libraryManager.GetItemById(id);
-        if (item is not (Movie or Series or Episode or BoxSet or MusicAlbum or MusicArtist or Audio))
+        if (item is not (Movie or Series or Episode or BoxSet or MusicAlbum or MusicArtist or Audio or Playlist))
         {
             return null;
         }
@@ -372,6 +516,26 @@ public sealed partial class TvCatalogService
         card.Plot = string.IsNullOrWhiteSpace(item.Overview) ? null : item.Overview;
         card.Tagline = string.IsNullOrWhiteSpace(item.Tagline) ? null : item.Tagline;
         card.Genres = item.Genres?.Where(g => !string.IsNullOrWhiteSpace(g)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray() ?? [];
+
+        var countries = item.ProductionLocations?
+            .Where(c => !string.IsNullOrWhiteSpace(c))
+            .Select(c => c.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        if (countries is { Length: > 0 })
+        {
+            card.Countries = countries;
+        }
+
+        var studios = item.Studios?
+            .Where(s => !string.IsNullOrWhiteSpace(s))
+            .Select(s => s.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        if (studios is { Length: > 0 })
+        {
+            card.Studios = studios;
+        }
 
         var ratings = new Dictionary<string, double>(StringComparer.Ordinal);
         if (item.CommunityRating is > 0)
@@ -401,6 +565,16 @@ public sealed partial class TvCatalogService
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToArray();
 
+            var composers = people
+                .Where(p => p.Type == PersonKind.Composer && !string.IsNullOrWhiteSpace(p.Name))
+                .Select(p => p.Name.Trim())
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+            if (composers.Length > 0)
+            {
+                card.Composers = composers;
+            }
+
             card.Cast = people
                 .Where(p => p.Type is PersonKind.Actor or PersonKind.GuestStar && !string.IsNullOrWhiteSpace(p.Name))
                 .OrderBy(p => p.SortOrder ?? int.MaxValue)
@@ -419,6 +593,30 @@ public sealed partial class TvCatalogService
                 })
                 .ToArray();
         }
+        else if (item is MusicAlbum or MusicArtist or Audio)
+        {
+            var people = GetPeopleSafe(item);
+            var composers = people
+                .Where(p => p.Type == PersonKind.Composer && !string.IsNullOrWhiteSpace(p.Name))
+                .Select(p => p.Name.Trim())
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+            if (composers.Length > 0)
+            {
+                card.Composers = composers;
+            }
+        }
+
+        if (item is Movie or Episode)
+        {
+            card.Streams = BuildStreamsInfo(item);
+            var chapters = BuildChapters(item);
+            if (chapters is { Count: > 0 })
+            {
+                card.Chapters = chapters;
+                card.Segments = ExtractSegmentsFromChapters(chapters);
+            }
+        }
 
         if (item is Series series)
         {
@@ -436,11 +634,35 @@ public sealed partial class TvCatalogService
         }
         else if (item is MusicAlbum album)
         {
-            card.Tracks = BuildAlbumTracks(album, card.Artist, user);
+            card.Tracks = BuildAlbumTracks(album, card.Artist, user, out var albumAudioItems);
+            if (card.Composers is null or { Count: 0 } && albumAudioItems.Length > 0)
+            {
+                var trackComposers = albumAudioItems
+                    .SelectMany(GetPeopleSafe)
+                    .Where(p => p.Type == PersonKind.Composer && !string.IsNullOrWhiteSpace(p.Name))
+                    .Select(p => p.Name.Trim())
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToArray();
+                if (trackComposers.Length > 0)
+                {
+                    card.Composers = trackComposers;
+                }
+            }
         }
         else if (item is MusicArtist artist)
         {
             card.Albums = BuildArtistAlbums(artist, user, seriesCache, seasonCache, albumCache, artistCache);
+        }
+        else if (item is Playlist playlist)
+        {
+            var (playlistItems, playlistTracks) = BuildPlaylistContent(playlist, user, seriesCache, seasonCache, albumCache, artistCache);
+            card.Items = playlistItems;
+            card.ItemCount = playlistItems.Count;
+            card.Subtitle = playlistItems.Count.ToString(CultureInfo.InvariantCulture);
+            if (playlistTracks.Count > 0)
+            {
+                card.Tracks = playlistTracks;
+            }
         }
 
         return card;
@@ -761,6 +983,150 @@ public sealed partial class TvCatalogService
             Played = userData.Played,
             ResumeSeconds = (int)(userData.PlaybackPositionTicks / TimeSpan.TicksPerSecond),
         }, 200, null);
+    }
+
+    public (TvUserDataUpdateResponse? Response, int StatusCode, string? Error) UpdateUserData(
+        User user,
+        Guid itemId,
+        TvUserDataUpdateRequest? request,
+        CancellationToken cancellationToken)
+    {
+        if (itemId == Guid.Empty)
+        {
+            return (null, 400, "A valid item id is required.");
+        }
+
+        if (request is null
+            || (!request.Played.HasValue && !request.Favorite.HasValue && !request.ResetResume.HasValue))
+        {
+            return (null, 400, "At least one of played, favorite, or reset_resume must be provided.");
+        }
+
+        var item = _libraryManager.GetItemById(itemId);
+        if (item is null)
+        {
+            return (null, 404, "Item not found.");
+        }
+
+        var userData = GetUserDataSafe(user, item) ?? new UserItemData
+        {
+            Key = item.Id.ToString("N"),
+        };
+
+        if (request.Played.HasValue)
+        {
+            userData.Played = request.Played.Value;
+            if (request.Played.Value)
+            {
+                userData.PlaybackPositionTicks = 0;
+                if (userData.PlayCount <= 0)
+                {
+                    userData.PlayCount = 1;
+                }
+
+                userData.LastPlayedDate = DateTime.UtcNow;
+            }
+        }
+
+        if (request.Favorite.HasValue)
+        {
+            userData.IsFavorite = request.Favorite.Value;
+        }
+
+        if (request.ResetResume == true)
+        {
+            userData.PlaybackPositionTicks = 0;
+        }
+
+        var saveReason = request.Played.HasValue
+            ? UserDataSaveReason.TogglePlayed
+            : request.Favorite.HasValue
+                ? UserDataSaveReason.UpdateUserRating
+                : UserDataSaveReason.UpdateUserData;
+
+        _userDataManager.SaveUserData(user, item, userData, saveReason, cancellationToken);
+        _eventHub?.Publish("playback_changed", "playback", item.Id);
+
+        return (new TvUserDataUpdateResponse
+        {
+            Ok = true,
+            ItemId = item.Id.ToString("N"),
+            Played = userData.Played,
+            IsFavorite = userData.IsFavorite,
+            ResumeSeconds = (int)(userData.PlaybackPositionTicks / TimeSpan.TicksPerSecond),
+        }, 200, null);
+    }
+
+    public TvDiagnosticsResponse GetDiagnostics(User user)
+    {
+        var config = CompanionPlugin.GetConfiguration();
+        var version = typeof(TvCatalogService).Assembly.GetName().Version?.ToString(3) ?? "1.1.0";
+        var isAdmin = user.HasPermission(PermissionKind.IsAdministrator);
+
+        TvDiagnosticsPathMapping[] pathMappings = [];
+        if (isAdmin && config.TvPathMappings is { Count: > 0 })
+        {
+            pathMappings = config.TvPathMappings
+                .Where(m => m is not null
+                    && !string.IsNullOrWhiteSpace(m.ServerPrefix)
+                    && !string.IsNullOrWhiteSpace(m.ClientPrefix))
+                .Select(m =>
+                {
+                    var serverPrefix = m.ServerPrefix.Trim();
+                    var clientPrefix = m.ClientPrefix.Trim();
+                    return new TvDiagnosticsPathMapping
+                    {
+                        ServerPrefix = serverPrefix,
+                        ClientPrefix = clientPrefix,
+                        ServerPathExists = CheckServerPathExists(serverPrefix),
+                    };
+                })
+                .ToArray();
+        }
+
+        var libraries = (_libraryManager.GetVirtualFolders() ?? [])
+            .Where(folder => folder is not null)
+            .Select(folder => new TvDiagnosticsLibrary
+            {
+                Name = folder.Name ?? string.Empty,
+                CollectionType = folder.CollectionType?.ToString()?.ToLowerInvariant(),
+                LocationsCount = folder.Locations?.Count(l => !string.IsNullOrWhiteSpace(l)) ?? 0,
+            })
+            .ToArray();
+
+        return new TvDiagnosticsResponse
+        {
+            ApiVersion = 1,
+            CompanionVersion = version,
+            ServerId = _applicationHost.SystemId ?? string.Empty,
+            UserName = user.Username ?? string.Empty,
+            IsAdministrator = isAdmin,
+            ArtworkAvailable = config.ArtworkEnabled
+                && _artworkIndex.RemoteArtworkAvailable
+                && !string.IsNullOrWhiteSpace(_artworkIndex.Revision),
+            ArtworkRevision = _artworkIndex.Revision ?? string.Empty,
+            ActiveSseClients = _eventHub?.ActiveClientCount ?? 0,
+            HandoffHintsCount = _handoffRegistry?.ActiveHintCount ?? 0,
+            PathMappings = pathMappings,
+            Libraries = libraries,
+        };
+    }
+
+    private static bool CheckServerPathExists(string serverPrefix)
+    {
+        if (NormalizeForMatching(serverPrefix, out _).Length == 0)
+        {
+            return false;
+        }
+
+        try
+        {
+            return Directory.Exists(serverPrefix) || File.Exists(serverPrefix);
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     public TvLibraryRefreshResponse TriggerRefresh(TvLibraryRefreshRequest? request) =>
@@ -1236,6 +1602,12 @@ public sealed partial class TvCatalogService
                 ? $"{artistName} · {albumName}"
                 : artistName ?? albumName;
         }
+        else if (item is Playlist playlistItem)
+        {
+            var count = GetPlaylistChildrenSafe(playlistItem, user).Count;
+            target.ItemCount = count;
+            subtitle = count.ToString(CultureInfo.InvariantCulture);
+        }
 
         target.Id = item.Id.ToString("N");
         target.Kind = item switch
@@ -1247,6 +1619,7 @@ public sealed partial class TvCatalogService
             MusicAlbum => "album",
             MusicArtist => "artist",
             Audio => "track",
+            Playlist => "playlist",
             _ => "item",
         };
         target.Title = item.Name ?? string.Empty;
@@ -1262,6 +1635,7 @@ public sealed partial class TvCatalogService
         target.RuntimeSeconds = runtimeSeconds;
         target.ResumeSeconds = resumeSeconds;
         target.Played = userData?.Played ?? false;
+        target.IsFavorite = userData?.IsFavorite ?? false;
         target.TmdbId = GetProviderIdSafe(item, MetadataProvider.Tmdb);
         target.ImdbId = GetProviderIdSafe(item, MetadataProvider.Imdb);
         target.Art = _artworkResolver.Resolve(item, parentSeries, parentSeason, parentAlbum);
@@ -1551,6 +1925,7 @@ public sealed partial class TvCatalogService
 
     private (MusicAlbum Album, DateTime LastPlayedUtc)[] ResolveRecentlyPlayedAlbums(
         MusicAlbum[] allAlbums,
+        Audio[] allTracks,
         User user,
         int limit)
     {
@@ -1578,15 +1953,7 @@ public sealed partial class TvCatalogService
             }
         }
 
-        var tracks = (_libraryManager.GetItemList(new InternalItemsQuery
-        {
-            IncludeItemTypes = [BaseItemKind.Audio],
-            Recursive = true,
-            User = user,
-            IsVirtualItem = false,
-        }) ?? []).OfType<Audio>();
-
-        foreach (var track in tracks)
+        foreach (var track in allTracks)
         {
             var data = GetUserDataSafe(user, track);
             if (data?.LastPlayedDate is not { } playedAt || playedAt <= DateTime.MinValue)
@@ -1623,6 +1990,163 @@ public sealed partial class TvCatalogService
             .ToArray();
     }
 
+    private (MusicAlbum Album, int PlayCount, DateTime LastPlayedUtc)[] ResolveTopAlbums(
+        MusicAlbum[] allAlbums,
+        Audio[] allTracks,
+        User user,
+        int limit)
+    {
+        if (allAlbums.Length == 0)
+        {
+            return [];
+        }
+
+        var stats = ComputeAlbumPlayStats(allAlbums, allTracks, user);
+        return allAlbums
+            .Select(album =>
+            {
+                stats.TryGetValue(album.Id, out var entry);
+                return (Album: album, entry.PlayCount, entry.LastPlayedUtc);
+            })
+            .Where(entry => entry.PlayCount > 0)
+            .OrderByDescending(entry => entry.PlayCount)
+            .ThenByDescending(entry => entry.LastPlayedUtc)
+            .ThenBy(entry => entry.Album.Name, StringComparer.OrdinalIgnoreCase)
+            .Take(limit)
+            .ToArray();
+    }
+
+    private Dictionary<Guid, (int PlayCount, DateTime LastPlayedUtc)> ComputeAlbumPlayStats(
+        IReadOnlyList<MusicAlbum> albums,
+        IReadOnlyList<Audio> tracks,
+        User user)
+    {
+        var albumById = new Dictionary<Guid, MusicAlbum>(albums.Count);
+        var albumByName = new Dictionary<string, MusicAlbum>(StringComparer.OrdinalIgnoreCase);
+        var ownPlays = new Dictionary<Guid, int>(albums.Count);
+        var trackPlays = new Dictionary<Guid, int>(albums.Count);
+        var latestByAlbumId = new Dictionary<Guid, DateTime>(albums.Count);
+
+        foreach (var album in albums)
+        {
+            albumById[album.Id] = album;
+            if (!string.IsNullOrWhiteSpace(album.Name) && !albumByName.ContainsKey(album.Name))
+            {
+                albumByName[album.Name] = album;
+            }
+
+            var albumData = GetUserDataSafe(user, album);
+            if (albumData is not null)
+            {
+                if (albumData.PlayCount > 0)
+                {
+                    ownPlays[album.Id] = albumData.PlayCount;
+                }
+
+                if (albumData.LastPlayedDate is { } albumPlayed && albumPlayed > DateTime.MinValue)
+                {
+                    latestByAlbumId[album.Id] = albumPlayed;
+                }
+            }
+        }
+
+        foreach (var track in tracks)
+        {
+            var data = GetUserDataSafe(user, track);
+            if (data is null || (data.PlayCount <= 0 && (!data.LastPlayedDate.HasValue || data.LastPlayedDate.Value <= DateTime.MinValue)))
+            {
+                continue;
+            }
+
+            MusicAlbum? matchedAlbum = null;
+            if (track.ParentId != Guid.Empty && albumById.TryGetValue(track.ParentId, out var byParent))
+            {
+                matchedAlbum = byParent;
+            }
+            else if (!string.IsNullOrWhiteSpace(track.Album) && albumByName.TryGetValue(track.Album.Trim(), out var byName))
+            {
+                matchedAlbum = byName;
+            }
+
+            if (matchedAlbum is null)
+            {
+                continue;
+            }
+
+            if (data.PlayCount > 0)
+            {
+                trackPlays[matchedAlbum.Id] = trackPlays.GetValueOrDefault(matchedAlbum.Id) + data.PlayCount;
+            }
+
+            if (data.LastPlayedDate is { } playedAt && playedAt > DateTime.MinValue)
+            {
+                if (!latestByAlbumId.TryGetValue(matchedAlbum.Id, out var existing) || playedAt > existing)
+                {
+                    latestByAlbumId[matchedAlbum.Id] = playedAt;
+                }
+            }
+        }
+
+        var result = new Dictionary<Guid, (int PlayCount, DateTime LastPlayedUtc)>(albums.Count);
+        foreach (var album in albums)
+        {
+            var plays = Math.Max(ownPlays.GetValueOrDefault(album.Id), trackPlays.GetValueOrDefault(album.Id));
+            var lastPlayed = latestByAlbumId.GetValueOrDefault(album.Id, DateTime.MinValue);
+            result[album.Id] = (plays, lastPlayed);
+        }
+
+        return result;
+    }
+
+    private static T[] ShuffleCopy<T>(IReadOnlyList<T> source)
+    {
+        if (source.Count == 0)
+        {
+            return [];
+        }
+
+        var copy = new T[source.Count];
+        for (var i = 0; i < source.Count; i++)
+        {
+            copy[i] = source[i];
+        }
+
+        for (var i = copy.Length - 1; i > 0; i--)
+        {
+            var j = Random.Shared.Next(i + 1);
+            (copy[i], copy[j]) = (copy[j], copy[i]);
+        }
+
+        return copy;
+    }
+
+    private static BaseItemKind[] ResolveVideoFacetKinds(string? media) =>
+        (media ?? string.Empty).Trim().ToLowerInvariant() switch
+        {
+            "movies" or "movie" => [BaseItemKind.Movie],
+            "series" or "tv" or "shows" => [BaseItemKind.Series],
+            _ => [BaseItemKind.Movie, BaseItemKind.Series],
+        };
+
+    private static BaseItemKind[] ResolveFavoriteItemKinds(string? media) =>
+        (media ?? string.Empty).Trim().ToLowerInvariant() switch
+        {
+            "movies" or "movie" => [BaseItemKind.Movie],
+            "series" or "tv" or "shows" => [BaseItemKind.Series],
+            "music" or "albums" or "album" => [BaseItemKind.MusicAlbum],
+            _ => [BaseItemKind.Movie, BaseItemKind.Series, BaseItemKind.MusicAlbum],
+        };
+
+    private IReadOnlyList<BaseItem> LoadVideoFacetSourceItems(User user, string? media) =>
+        _libraryManager.GetItemList(new InternalItemsQuery
+        {
+            IncludeItemTypes = ResolveVideoFacetKinds(media),
+            Recursive = true,
+            User = user,
+            CollapseBoxSetItems = false,
+            IsVirtualItem = false,
+        }) ?? [];
+
     private TvCatalogResponse GetMusicGenresCatalog(User user, int offset, int limit)
     {
         var albums = _libraryManager.GetItemList(new InternalItemsQuery
@@ -1633,22 +2157,21 @@ public sealed partial class TvCatalogService
             IsVirtualItem = false,
         }) ?? [];
 
-        var genres = albums
-            .SelectMany(item => item.Genres ?? [])
-            .Where(g => !string.IsNullOrWhiteSpace(g))
-            .Select(g => g.Trim())
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .OrderBy(g => g, StringComparer.OrdinalIgnoreCase)
+        var counts = CountFacets(albums, item => item.Genres ?? []);
+        var genres = counts
+            .OrderBy(entry => entry.Value, StringComparer.OrdinalIgnoreCase)
             .ToArray();
 
         var page = genres
             .Skip(offset)
             .Take(limit)
-            .Select(genreName => new TvSummaryItem
+            .Select(entry => new TvSummaryItem
             {
-                Id = genreName,
+                Id = entry.Value,
                 Kind = "genre",
-                Title = genreName,
+                Title = entry.Value,
+                Subtitle = entry.Count.ToString(CultureInfo.InvariantCulture),
+                ItemCount = entry.Count,
                 Art = new TvArtInfo(),
             })
             .ToArray();
@@ -1663,7 +2186,507 @@ public sealed partial class TvCatalogService
         };
     }
 
-    private IReadOnlyList<TvTrackItem> BuildAlbumTracks(MusicAlbum album, string? albumArtist, User user)
+    private TvCatalogResponse GetVideoGenresFacetCatalog(User user, int offset, int limit, string? media)
+    {
+        var items = LoadVideoFacetSourceItems(user, media);
+        var facets = CountFacets(items, item => item.Genres ?? [])
+            .OrderByDescending(entry => entry.Count)
+            .ThenBy(entry => entry.Value, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+        return BuildFacetResponse("video_genres", facets, offset, limit);
+    }
+
+    private TvCatalogResponse GetVideoYearsFacetCatalog(User user, int offset, int limit, string? media)
+    {
+        var items = LoadVideoFacetSourceItems(user, media);
+        return BuildYearFacetResponse("years", items, offset, limit);
+    }
+
+    private TvCatalogResponse GetMusicYearsFacetCatalog(User user, int offset, int limit)
+    {
+        var albums = _libraryManager.GetItemList(new InternalItemsQuery
+        {
+            IncludeItemTypes = [BaseItemKind.MusicAlbum],
+            Recursive = true,
+            User = user,
+            IsVirtualItem = false,
+        }) ?? [];
+
+        return BuildYearFacetResponse("music_years", albums, offset, limit);
+    }
+
+    private TvCatalogResponse GetStudiosFacetCatalog(User user, int offset, int limit, string? media)
+    {
+        var items = LoadVideoFacetSourceItems(user, media);
+        var facets = CountFacets(items, item => item.Studios ?? [])
+            .OrderByDescending(entry => entry.Count)
+            .ThenBy(entry => entry.Value, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+        return BuildFacetResponse("studios", facets, offset, limit);
+    }
+
+    private TvCatalogResponse GetCountriesFacetCatalog(User user, int offset, int limit, string? media)
+    {
+        var items = LoadVideoFacetSourceItems(user, media);
+        var facets = CountFacets(items, item => item.ProductionLocations ?? [])
+            .OrderByDescending(entry => entry.Count)
+            .ThenBy(entry => entry.Value, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+        return BuildFacetResponse("countries", facets, offset, limit);
+    }
+
+    private TvCatalogResponse GetPeopleFacetCatalog(
+        User user,
+        string kind,
+        int offset,
+        int limit,
+        string? media,
+        bool directorsOnly)
+    {
+        var items = LoadVideoFacetSourceItems(user, media);
+        var counts = new Dictionary<string, (string DisplayName, int Count, PersonInfo Sample)>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var item in items)
+        {
+            var people = GetPeopleSafe(item);
+            var seenOnItem = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var person in people)
+            {
+                var matchesRole = directorsOnly
+                    ? person.Type == PersonKind.Director
+                    : person.Type is PersonKind.Actor or PersonKind.GuestStar;
+                if (!matchesRole || string.IsNullOrWhiteSpace(person.Name))
+                {
+                    continue;
+                }
+
+                var trimmed = person.Name.Trim();
+                if (!seenOnItem.Add(trimmed))
+                {
+                    continue;
+                }
+
+                if (counts.TryGetValue(trimmed, out var existing))
+                {
+                    var sample = existing.Sample.Id != Guid.Empty ? existing.Sample : person;
+                    counts[trimmed] = (existing.DisplayName, existing.Count + 1, sample);
+                }
+                else
+                {
+                    counts[trimmed] = (trimmed, 1, person);
+                }
+            }
+        }
+
+        var ordered = counts.Values
+            .OrderByDescending(entry => entry.Count)
+            .ThenBy(entry => entry.DisplayName, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+        var page = ordered
+            .Skip(offset)
+            .Take(limit)
+            .Select(entry =>
+            {
+                var entity = ResolvePersonEntity(entry.Sample);
+                var portrait = _artworkResolver.ResolvePortrait(entity);
+                return new TvSummaryItem
+                {
+                    Id = entry.DisplayName,
+                    Kind = "facet",
+                    Title = entry.DisplayName,
+                    Subtitle = entry.Count.ToString(CultureInfo.InvariantCulture),
+                    ItemCount = entry.Count,
+                    Art = portrait is not null ? new TvArtInfo { Poster = portrait } : new TvArtInfo(),
+                };
+            })
+            .ToArray();
+
+        return new TvCatalogResponse
+        {
+            Kind = kind,
+            Offset = offset,
+            Limit = limit,
+            Total = ordered.Length,
+            Items = page,
+        };
+    }
+
+    private static List<(string Value, int Count)> CountFacets(
+        IReadOnlyList<BaseItem> items,
+        Func<BaseItem, IEnumerable<string>> selector)
+    {
+        var counts = new Dictionary<string, (string DisplayName, int Count)>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in items)
+        {
+            var seenOnItem = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var raw in selector(item))
+            {
+                if (string.IsNullOrWhiteSpace(raw))
+                {
+                    continue;
+                }
+
+                var trimmed = raw.Trim();
+                if (!seenOnItem.Add(trimmed))
+                {
+                    continue;
+                }
+
+                if (counts.TryGetValue(trimmed, out var existing))
+                {
+                    counts[trimmed] = (existing.DisplayName, existing.Count + 1);
+                }
+                else
+                {
+                    counts[trimmed] = (trimmed, 1);
+                }
+            }
+        }
+
+        return counts.Values.Select(v => (v.DisplayName, v.Count)).ToList();
+    }
+
+    private static TvCatalogResponse BuildYearFacetResponse(
+        string kind,
+        IReadOnlyList<BaseItem> items,
+        int offset,
+        int limit)
+    {
+        var counts = new Dictionary<int, int>();
+        foreach (var item in items)
+        {
+            var yearValue = item.ProductionYear ?? item.PremiereDate?.Year;
+            if (yearValue is > 0)
+            {
+                counts[yearValue.Value] = counts.GetValueOrDefault(yearValue.Value) + 1;
+            }
+        }
+
+        var ordered = counts
+            .OrderByDescending(pair => pair.Key)
+            .Select(pair => (Value: pair.Key.ToString(CultureInfo.InvariantCulture), Count: pair.Value))
+            .ToArray();
+
+        return BuildFacetResponse(kind, ordered, offset, limit);
+    }
+
+    private static TvCatalogResponse BuildFacetResponse(
+        string kind,
+        IReadOnlyList<(string Value, int Count)> facets,
+        int offset,
+        int limit)
+    {
+        var page = facets
+            .Skip(offset)
+            .Take(limit)
+            .Select(entry => new TvSummaryItem
+            {
+                Id = entry.Value,
+                Kind = "facet",
+                Title = entry.Value,
+                Subtitle = entry.Count.ToString(CultureInfo.InvariantCulture),
+                ItemCount = entry.Count,
+                Art = new TvArtInfo(),
+            })
+            .ToArray();
+
+        return new TvCatalogResponse
+        {
+            Kind = kind,
+            Offset = offset,
+            Limit = limit,
+            Total = facets.Count,
+            Items = page,
+        };
+    }
+
+    private TvStreamsInfo? BuildStreamsInfo(BaseItem item)
+    {
+        IReadOnlyList<MediaStream>? streams = null;
+        var sources = GetVideoMediaSourcesSafe(item);
+        if (sources.Count > 0 && sources[0].MediaStreams is { Count: > 0 })
+        {
+            streams = sources[0].MediaStreams;
+        }
+
+        if (streams is null || streams.Count == 0)
+        {
+            streams = GetMediaStreamsSafe(item);
+        }
+
+        if (streams.Count == 0)
+        {
+            return null;
+        }
+
+        var audio = streams
+            .Where(s => s.Type == MediaStreamType.Audio)
+            .OrderBy(s => s.Index)
+            .Select(s => new TvStreamItem
+            {
+                Index = s.Index,
+                Language = NormalizeOptionalText(s.Language),
+                Title = NormalizeOptionalText(s.Title) ?? NormalizeOptionalText(s.DisplayTitle),
+                Codec = NormalizeOptionalText(s.Codec),
+                Channels = s.Channels is > 0 ? s.Channels : null,
+                IsDefault = s.IsDefault,
+                IsForced = s.IsForced,
+            })
+            .ToArray();
+
+        var subtitles = streams
+            .Where(s => s.Type == MediaStreamType.Subtitle)
+            .OrderBy(s => s.Index)
+            .Select(s => new TvStreamItem
+            {
+                Index = s.Index,
+                Language = NormalizeOptionalText(s.Language),
+                Title = NormalizeOptionalText(s.Title) ?? NormalizeOptionalText(s.DisplayTitle),
+                Codec = NormalizeOptionalText(s.Codec),
+                Channels = null,
+                IsDefault = s.IsDefault,
+                IsForced = s.IsForced,
+            })
+            .ToArray();
+
+        if (audio.Length == 0 && subtitles.Length == 0)
+        {
+            return null;
+        }
+
+        return new TvStreamsInfo
+        {
+            Audio = audio,
+            Subtitles = subtitles,
+        };
+    }
+
+    private IReadOnlyList<TvChapterItem>? BuildChapters(BaseItem item)
+    {
+        if (_chapterRepository is null || item.Id == Guid.Empty)
+        {
+            return null;
+        }
+
+        IReadOnlyList<ChapterInfo>? rawChapters;
+        try
+        {
+            rawChapters = _chapterRepository.GetChapters(item.Id);
+        }
+        catch
+        {
+            return null;
+        }
+
+        if (rawChapters is null || rawChapters.Count == 0)
+        {
+            return null;
+        }
+
+        return rawChapters
+            .OrderBy(c => c.StartPositionTicks)
+            .Select((chapter, index) => new TvChapterItem
+            {
+                StartSeconds = Math.Max(0, (int)(chapter.StartPositionTicks / TimeSpan.TicksPerSecond)),
+                Name = string.IsNullOrWhiteSpace(chapter.Name)
+                    ? $"Chapter {index + 1}"
+                    : chapter.Name.Trim(),
+            })
+            .ToArray();
+    }
+
+    internal static TvSegmentsInfo? ExtractSegmentsFromChapters(IReadOnlyList<TvChapterItem> chapters)
+    {
+        if (chapters.Count == 0)
+        {
+            return null;
+        }
+
+        int? introStart = null;
+        int? introEnd = null;
+        int? creditsStart = null;
+
+        for (var i = 0; i < chapters.Count; i++)
+        {
+            var name = chapters[i].Name;
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                continue;
+            }
+
+            if (IsClosingCreditsChapter(name))
+            {
+                creditsStart = chapters[i].StartSeconds;
+                continue;
+            }
+
+            if (introStart is null && IsIntroChapter(name))
+            {
+                introStart = chapters[i].StartSeconds;
+                if (i + 1 < chapters.Count && chapters[i + 1].StartSeconds > introStart.Value)
+                {
+                    introEnd = chapters[i + 1].StartSeconds;
+                }
+
+                continue;
+            }
+
+            if (IsCreditsChapter(name))
+            {
+                creditsStart = chapters[i].StartSeconds;
+            }
+        }
+
+        if (introStart is null && introEnd is null && creditsStart is null)
+        {
+            return null;
+        }
+
+        return new TvSegmentsInfo
+        {
+            IntroStartSeconds = introStart,
+            IntroEndSeconds = introEnd,
+            CreditsStartSeconds = creditsStart,
+        };
+    }
+
+    private static bool IsIntroChapter(string name) =>
+        name.Contains("intro", StringComparison.OrdinalIgnoreCase)
+        || name.Contains("opening", StringComparison.OrdinalIgnoreCase)
+        || name.Contains("заставка", StringComparison.OrdinalIgnoreCase)
+        || name.Contains("интро", StringComparison.OrdinalIgnoreCase)
+        || name.Contains("опенинг", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsClosingCreditsChapter(string name) =>
+        name.Contains("end credits", StringComparison.OrdinalIgnoreCase)
+        || name.Contains("closing credits", StringComparison.OrdinalIgnoreCase)
+        || name.Contains("финальные титры", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsCreditsChapter(string name) =>
+        name.Contains("credits", StringComparison.OrdinalIgnoreCase)
+        || name.Contains("ending", StringComparison.OrdinalIgnoreCase)
+        || name.Contains("титры", StringComparison.OrdinalIgnoreCase)
+        || name.Contains("outro", StringComparison.OrdinalIgnoreCase)
+        || name.Contains("эндинг", StringComparison.OrdinalIgnoreCase);
+
+    private static string? NormalizeOptionalText(string? value) =>
+        string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+    private IReadOnlyList<BaseItem> GetPlaylistChildrenSafe(Playlist playlist, User user)
+    {
+        try
+        {
+            var children = playlist.GetChildren(user, true, new InternalItemsQuery(user));
+            if (children is { Count: > 0 })
+            {
+                return children;
+            }
+        }
+        catch
+        {
+            // Fall back to resolving linked children via ILibraryManager when Folder static dependencies are absent in tests.
+        }
+
+        var linkedIds = (playlist.LinkedChildren ?? [])
+            .Where(link => link.ItemId.HasValue && link.ItemId.Value != Guid.Empty)
+            .Select(link => link.ItemId!.Value)
+            .ToArray();
+
+        if (linkedIds.Length > 0)
+        {
+            var resolved = new List<BaseItem>(linkedIds.Length);
+            var byId = (_libraryManager.GetItemList(new InternalItemsQuery
+            {
+                ItemIds = linkedIds.Distinct().ToArray(),
+                User = user,
+                CollapseBoxSetItems = false,
+                IsVirtualItem = false,
+            }) ?? []).ToDictionary(item => item.Id);
+
+            foreach (var linkedId in linkedIds)
+            {
+                if (byId.TryGetValue(linkedId, out var fromList))
+                {
+                    resolved.Add(fromList);
+                }
+                else
+                {
+                    var single = _libraryManager.GetItemById(linkedId);
+                    if (single is not null)
+                    {
+                        resolved.Add(single);
+                    }
+                }
+            }
+
+            if (resolved.Count > 0)
+            {
+                return resolved;
+            }
+        }
+
+        return _libraryManager.GetItemList(new InternalItemsQuery
+        {
+            ParentId = playlist.Id,
+            User = user,
+            CollapseBoxSetItems = false,
+            IsVirtualItem = false,
+        }) ?? [];
+    }
+
+    private (IReadOnlyList<TvSummaryItem> Items, IReadOnlyList<TvTrackItem> Tracks) BuildPlaylistContent(
+        Playlist playlist,
+        User user,
+        Dictionary<Guid, Series?> seriesCache,
+        Dictionary<Guid, Season?> seasonCache,
+        Dictionary<Guid, MusicAlbum?> albumCache,
+        Dictionary<string, MusicArtist?> artistCache)
+    {
+        var children = GetPlaylistChildrenSafe(playlist, user);
+        if (children.Count == 0)
+        {
+            return ([], []);
+        }
+
+        var config = CompanionPlugin.GetConfiguration();
+        var items = new List<TvSummaryItem>(children.Count);
+        var tracks = new List<TvTrackItem>();
+
+        foreach (var child in children)
+        {
+            var includePlayback = child is Movie or Episode or Audio;
+            items.Add(BuildSummaryItem(child, user, null, includePlayback: includePlayback, seriesCache, seasonCache, albumCache, artistCache));
+
+            if (child is Audio audio)
+            {
+                var runtimeSeconds = audio.RunTimeTicks is > 0
+                    ? (int)Math.Round(audio.RunTimeTicks.Value / (double)TimeSpan.TicksPerSecond)
+                    : 0;
+                tracks.Add(new TvTrackItem
+                {
+                    Id = audio.Id.ToString("N"),
+                    Index = audio.IndexNumber,
+                    Disc = audio.ParentIndexNumber,
+                    Title = audio.Name ?? string.Empty,
+                    Artist = ResolvePrimaryArtistName(audio.Artists, audio.AlbumArtists),
+                    RuntimeSeconds = runtimeSeconds,
+                    Playback = BuildAudioPlayback(audio, config.TvPathMappings),
+                });
+            }
+        }
+
+        return (items, tracks);
+    }
+
+    private IReadOnlyList<TvTrackItem> BuildAlbumTracks(
+        MusicAlbum album,
+        string? albumArtist,
+        User user,
+        out Audio[] resolvedTracks)
     {
         var tracks = (_libraryManager.GetItemList(new InternalItemsQuery
         {
@@ -1690,11 +2713,16 @@ public sealed partial class TvCatalogService
                 .ToArray();
         }
 
-        var config = CompanionPlugin.GetConfiguration();
-        return tracks
+        var ordered = tracks
             .OrderBy(t => t.ParentIndexNumber ?? 1)
             .ThenBy(t => t.IndexNumber ?? int.MaxValue)
             .ThenBy(t => t.Name, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+        resolvedTracks = ordered;
+
+        var config = CompanionPlugin.GetConfiguration();
+        return ordered
             .Select(track =>
             {
                 var runtimeSeconds = track.RunTimeTicks is > 0
@@ -2151,15 +3179,58 @@ public sealed partial class TvCatalogService
         return false;
     }
 
-    private static IEnumerable<BaseItem> ApplySort(IEnumerable<BaseItem> items, string? sort)
+    private IEnumerable<BaseItem> ApplySort(
+        BaseItem[] items,
+        string? sort,
+        User user,
+        Func<BaseItem, UserItemData?> getUserData)
     {
-        return (sort ?? "recent").Trim().ToLowerInvariant() switch
+        var normalizedSort = (sort ?? "recent").Trim().ToLowerInvariant();
+        if (normalizedSort == "random")
+        {
+            return ShuffleCopy(items);
+        }
+
+        if (normalizedSort == "plays")
+        {
+            Dictionary<Guid, (int PlayCount, DateTime LastPlayedUtc)>? albumStats = null;
+            var albums = items.OfType<MusicAlbum>().ToArray();
+            if (albums.Length > 0)
+            {
+                var tracks = (_libraryManager.GetItemList(new InternalItemsQuery
+                {
+                    IncludeItemTypes = [BaseItemKind.Audio],
+                    Recursive = true,
+                    User = user,
+                    IsVirtualItem = false,
+                }) ?? []).OfType<Audio>().ToArray();
+                albumStats = ComputeAlbumPlayStats(albums, tracks, user);
+            }
+
+            return items
+                .Select(item =>
+                {
+                    if (albumStats is not null && item is MusicAlbum && albumStats.TryGetValue(item.Id, out var stat))
+                    {
+                        return (Item: item, stat.PlayCount, stat.LastPlayedUtc);
+                    }
+
+                    var data = getUserData(item);
+                    return (Item: item, PlayCount: data?.PlayCount ?? 0, LastPlayedUtc: data?.LastPlayedDate ?? DateTime.MinValue);
+                })
+                .OrderByDescending(entry => entry.PlayCount)
+                .ThenByDescending(entry => entry.LastPlayedUtc)
+                .ThenBy(entry => entry.Item.Name, StringComparer.OrdinalIgnoreCase)
+                .Select(entry => entry.Item);
+        }
+
+        return normalizedSort switch
         {
             "title" => items
                 .OrderBy(item => item.Name, StringComparer.OrdinalIgnoreCase)
                 .ThenByDescending(item => item.ProductionYear ?? 0),
             "year" => items
-                .OrderByDescending(item => item.ProductionYear ?? 0)
+                .OrderByDescending(item => item.ProductionYear ?? item.PremiereDate?.Year ?? 0)
                 .ThenBy(item => item.Name, StringComparer.OrdinalIgnoreCase),
             "rating" => items
                 .OrderByDescending(item => item.CommunityRating ?? -1f)
@@ -2247,6 +3318,7 @@ public sealed partial class TvCatalogService
         int seriesCount,
         int collectionCount,
         int albumCount,
+        int playlistCount,
         (BaseItem Item, UserItemData? Data)[] continueEntries,
         BaseItem[] latestMovies,
         BaseItem[] latestEpisodes,
@@ -2254,6 +3326,8 @@ public sealed partial class TvCatalogService
         BaseItem[] collections,
         MusicAlbum[] latestAlbums,
         (MusicAlbum Album, DateTime LastPlayedUtc)[] recentlyPlayedAlbums,
+        (MusicAlbum Album, int PlayCount, DateTime LastPlayedUtc)[] topAlbums,
+        Playlist[] playlists,
         User user)
     {
         var sb = new StringBuilder(512);
@@ -2263,7 +3337,8 @@ public sealed partial class TvCatalogService
             .Append(episodeCount).Append(':')
             .Append(seriesCount).Append(':')
             .Append(collectionCount).Append(':')
-            .Append(albumCount);
+            .Append(albumCount).Append(':')
+            .Append(playlistCount);
 
         long maxSaved = 0;
         foreach (var entry in continueEntries)
@@ -2273,6 +3348,7 @@ public sealed partial class TvCatalogService
                 .Append(entry.Item.Id.ToString("N")).Append(':')
                 .Append(entry.Data?.PlaybackPositionTicks ?? 0).Append(':')
                 .Append(entry.Data?.Played == true ? 1 : 0).Append(':')
+                .Append(entry.Data?.IsFavorite == true ? 1 : 0).Append(':')
                 .Append(entry.Data?.LastPlayedDate?.Ticks ?? 0);
         }
 
@@ -2286,6 +3362,7 @@ public sealed partial class TvCatalogService
                     .Append(item.Id.ToString("N")).Append(':')
                     .Append(item.DateLastSaved.Ticks).Append(':')
                     .Append(data?.Played == true ? 1 : 0).Append(':')
+                    .Append(data?.IsFavorite == true ? 1 : 0).Append(':')
                     .Append(data?.PlaybackPositionTicks ?? 0);
             }
         }
@@ -2295,11 +3372,21 @@ public sealed partial class TvCatalogService
         AppendShelf("s", latestSeries);
         AppendShelf("b", collections);
         AppendShelf("a", latestAlbums);
+        AppendShelf("p", playlists);
         foreach (var entry in recentlyPlayedAlbums)
         {
             if (entry.Album.DateLastSaved.Ticks > maxSaved) maxSaved = entry.Album.DateLastSaved.Ticks;
             sb.Append("|ra:")
                 .Append(entry.Album.Id.ToString("N")).Append(':')
+                .Append(entry.LastPlayedUtc.Ticks);
+        }
+
+        foreach (var entry in topAlbums)
+        {
+            if (entry.Album.DateLastSaved.Ticks > maxSaved) maxSaved = entry.Album.DateLastSaved.Ticks;
+            sb.Append("|ta:")
+                .Append(entry.Album.Id.ToString("N")).Append(':')
+                .Append(entry.PlayCount).Append(':')
                 .Append(entry.LastPlayedUtc.Ticks);
         }
 

@@ -43,7 +43,7 @@ public sealed class TvHandoffRegistry
         _utcNow = utcNow ?? (() => DateTimeOffset.UtcNow);
     }
 
-    internal int Count
+    public int ActiveHintCount
     {
         get
         {
@@ -54,6 +54,8 @@ public sealed class TvHandoffRegistry
             }
         }
     }
+
+    internal int Count => ActiveHintCount;
 
     public bool Register(
         string serverPath,

@@ -7,6 +7,8 @@ using MediaBrowser.Controller.Entities.Audio;
 using MediaBrowser.Controller.Entities.Movies;
 using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.Playlists;
+using Jellyfin.Data.Enums;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
@@ -69,6 +71,8 @@ public sealed class TvEventHub : IDisposable
     {
         _debounceInterval = debounceInterval < TimeSpan.Zero ? TimeSpan.Zero : debounceInterval;
     }
+
+    public int ActiveClientCount => _subscribers.Count;
 
     internal int SubscriberCount => _subscribers.Count;
 
@@ -288,6 +292,7 @@ public sealed class TvEventBridge : IHostedService
     {
         Audio or MusicAlbum or MusicArtist => "music",
         Movie or Series or Season or Episode or BoxSet => "video",
+        Playlist playlist => playlist.PlaylistMediaType == MediaType.Audio ? "music" : "video",
         _ => null,
     };
 

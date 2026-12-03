@@ -1,0 +1,783 @@
+using System.Security.Claims;
+using System.Text.Json;
+using Jellyfin.Data.Enums;
+using Jellyfin.Database.Implementations.Entities;
+using Jellyfin.Database.Implementations.Enums;
+using Jellyfin.Plugin.Companion.Configuration;
+using Jellyfin.Plugin.Companion.Modules.Tv;
+using Jellyfin.Plugin.CustomArtwork;
+using MediaBrowser.Controller;
+using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Entities.Audio;
+using MediaBrowser.Controller.Entities.Movies;
+using MediaBrowser.Controller.Entities.TV;
+using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.Persistence;
+using MediaBrowser.Controller.Playlists;
+using MediaBrowser.Controller.Providers;
+using MediaBrowser.Model.Configuration;
+using MediaBrowser.Model.Dto;
+using MediaBrowser.Model.Entities;
+using MediaBrowser.Model.IO;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Logging.Abstractions;
+using Moq;
+
+namespace Companion.Tests.Tv;
+
+public sealed class TvCatalogExpandedTests
+{
+    private static User CreateUser(string name = "Alice", bool isAdmin = false)
+    {
+        var user = new User(name, "Default", "Default");
+        user.Permissions.Add(new Permission(PermissionKind.IsAdministrator, isAdmin));
+        return user;
+    }
+
+    private sealed class TestPlaylist : Playlist
+    {
+        private readonly IReadOnlyList<BaseItem> _children;
+
+        public TestPlaylist(IReadOnlyList<BaseItem> children)
+        {
+            _children = children;
+        }
+
+        public override IReadOnlyList<BaseItem> GetChildren(User user, bool includeLinkedChildren, InternalItemsQuery? query = null) =>
+            _children;
+    }
+
+    private static (
+        TvCatalogService Service,
+        TvController Controller,
+        Mock<IUserDataManager> UserData,
+        Mock<IMediaSourceManager> MediaSources,
+        Mock<IChapterRepository> Chapters,
+        TvEventHub EventHub,
+        TvHandoffRegistry HandoffRegistry)
+        CreateHarness(CompanionTestContext context, User user)
+    {
+        BaseItem.LibraryManager = context.Manager.Object;
+        var userData = new Mock<IUserDataManager>();
+        var mediaSources = new Mock<IMediaSourceManager>();
+        mediaSources.Setup(m => m.GetMediaStreams(It.IsAny<Guid>())).Returns([]);
+        var providerManager = new Mock<IProviderManager>();
+        var fileSystem = new Mock<IFileSystem>();
+        var appHost = new Mock<IServerApplicationHost>();
+        appHost.SetupGet(h => h.SystemId).Returns("srv-99999");
+        var artworkIndex = new ArtworkIndex(
+            NullLogger<ArtworkIndex>.Instance,
+            new Mock<IHttpClientFactory>().Object,
+            context.Manager.Object);
+        var resolver = new TvArtworkResolver(artworkIndex, null, context.Manager.Object);
+        var eventHub = new TvEventHub(TimeSpan.Zero);
+        var handoffRegistry = new TvHandoffRegistry();
+        var chapters = new Mock<IChapterRepository>();
+
+        var service = new TvCatalogService(
+            context.Manager.Object,
+            userData.Object,
+            mediaSources.Object,
+            providerManager.Object,
+            fileSystem.Object,
+            appHost.Object,
+            artworkIndex,
+            resolver,
+            NullLogger<TvCatalogService>.Instance,
+            eventHub,
+            handoffRegistry,
+            chapters.Object);
+
+        var userManager = new Mock<IUserManager>();
+        userManager.Setup(m => m.GetUserById(user.Id)).Returns(user);
+
+        var controller = new TvController(service, userManager.Object, eventHub);
+        controller.ControllerContext = new ControllerContext
+        {
+            HttpContext = new DefaultHttpContext
+            {
+                User = new ClaimsPrincipal(new ClaimsIdentity(
+                [
+                    new Claim("Jellyfin-UserId", user.Id.ToString("N")),
+                ], "Jellyfin")),
+            },
+        };
+
+        return (service, controller, userData, mediaSources, chapters, eventHub, handoffRegistry);
+    }
+
+    [Fact]
+    public async Task CatalogRichFiltersAndRandomAndPlaysSortsWorkCorrectly()
+    {
+        using var context = new CompanionTestContext();
+        var user = CreateUser();
+        var (service, controller, userData, _, _, eventHub, _) = CreateHarness(context, user);
+        using var _hub = eventHub;
+
+        var m1 = new Movie
+        {
+            Id = Guid.NewGuid(),
+            Name = "Dune",
+            ProductionYear = 2021,
+            CommunityRating = 8.1f,
+            Genres = ["Sci-Fi"],
+            Studios = ["Legendary Pictures", "Warner Bros."],
+            ProductionLocations = ["USA", "Canada"],
+            DateCreated = new DateTime(2025, 1, 1),
+        };
+        var m2 = new Movie
+        {
+            Id = Guid.NewGuid(),
+            Name = "Past Lives",
+            ProductionYear = 2023,
+            CommunityRating = 7.8f,
+            Genres = ["Drama"],
+            Studios = ["A24"],
+            ProductionLocations = ["USA", "South Korea"],
+            DateCreated = new DateTime(2025, 2, 1),
+        };
+        var m3 = new Movie
+        {
+            Id = Guid.NewGuid(),
+            Name = "Blade Runner 2049",
+            ProductionYear = 2017,
+            CommunityRating = 8.0f,
+            Genres = ["Sci-Fi", "Drama"],
+            Studios = ["Warner Bros.", "Alcon Entertainment"],
+            ProductionLocations = ["USA", "UK"],
+            DateCreated = new DateTime(2025, 3, 1),
+        };
+        var m4 = new Movie
+        {
+            Id = Guid.NewGuid(),
+            Name = "Cheap Flick",
+            ProductionYear = 2020,
+            CommunityRating = 5.4f,
+            Genres = ["Action"],
+            Studios = ["Indie"],
+            ProductionLocations = ["France"],
+            DateCreated = new DateTime(2025, 4, 1),
+        };
+
+        context.Manager.Setup(m => m.GetItemList(It.Is<InternalItemsQuery>(q => q.IncludeItemTypes.Contains(BaseItemKind.Movie))))
+            .Returns([m1, m2, m3, m4]);
+
+        context.Manager.Setup(m => m.GetPeople(m1)).Returns([new PersonInfo { Name = "Denis Villeneuve", Type = PersonKind.Director }]);
+        context.Manager.Setup(m => m.GetPeople(m2)).Returns([new PersonInfo { Name = "Celine Song", Type = PersonKind.Director }]);
+        context.Manager.Setup(m => m.GetPeople(m3)).Returns([new PersonInfo { Name = "Denis Villeneuve", Type = PersonKind.Director }]);
+        context.Manager.Setup(m => m.GetPeople(m4)).Returns([]);
+
+        userData.Setup(u => u.GetUserData(user, m1)).Returns(new UserItemData { Key = "1", Played = true, IsFavorite = true, PlayCount = 5 });
+        userData.Setup(u => u.GetUserData(user, m2)).Returns(new UserItemData { Key = "2", Played = false, IsFavorite = true, PlayCount = 0 });
+        userData.Setup(u => u.GetUserData(user, m3)).Returns(new UserItemData { Key = "3", Played = true, IsFavorite = false, PlayCount = 9 });
+        userData.Setup(u => u.GetUserData(user, m4)).Returns(new UserItemData { Key = "4", Played = false, IsFavorite = false, PlayCount = 1 });
+
+        // unwatched=true
+        var unwatched = service.GetCatalog(user, "movies", unwatched: true, sort: "title")!;
+        Assert.Equal(["Cheap Flick", "Past Lives"], unwatched.Items.Select(i => i.Title).ToArray());
+        Assert.All(unwatched.Items, i => Assert.False(i.Played));
+
+        // unwatched=false (watched only)
+        var watched = service.GetCatalog(user, "movies", unwatched: false, sort: "title")!;
+        Assert.Equal(["Blade Runner 2049", "Dune"], watched.Items.Select(i => i.Title).ToArray());
+
+        // favorite=true + is_favorite populated on TvSummaryItem
+        var favs = service.GetCatalog(user, "movies", favorite: true, sort: "title")!;
+        Assert.Equal(["Dune", "Past Lives"], favs.Items.Select(i => i.Title).ToArray());
+        Assert.All(favs.Items, i => Assert.True(i.IsFavorite));
+
+        // studio filter (case-insensitive)
+        var wb = service.GetCatalog(user, "movies", studio: "warner bros.", sort: "title")!;
+        Assert.Equal(["Blade Runner 2049", "Dune"], wb.Items.Select(i => i.Title).ToArray());
+
+        // country filter
+        var korea = service.GetCatalog(user, "movies", country: "south korea")!;
+        Assert.Equal("Past Lives", Assert.Single(korea.Items).Title);
+
+        // person filter
+        var villeneuve = service.GetCatalog(user, "movies", person: "denis villeneuve", sort: "year")!;
+        Assert.Equal(["Dune", "Blade Runner 2049"], villeneuve.Items.Select(i => i.Title).ToArray());
+
+        // min_rating filter (including boundary float 7.8f vs double 7.8)
+        var highRated = service.GetCatalog(user, "movies", minRating: 7.8, sort: "rating")!;
+        Assert.Equal(["Dune", "Blade Runner 2049", "Past Lives"], highRated.Items.Select(i => i.Title).ToArray());
+
+        // sort=plays (descending by PlayCount)
+        var byPlays = service.GetCatalog(user, "movies", sort: "plays")!;
+        Assert.Equal(["Blade Runner 2049", "Dune", "Cheap Flick", "Past Lives"], byPlays.Items.Select(i => i.Title).ToArray());
+
+        // sort=random returns all items without losing or duplicating elements
+        var randomRes = service.GetCatalog(user, "movies", sort: "random")!;
+        Assert.Equal(4, randomRes.Total);
+        Assert.Equal(4, randomRes.Items.Select(i => i.Id).Distinct().Count());
+
+        // Controller forwards all new query params
+        var ctrlResult = Assert.IsType<OkObjectResult>(
+            (await controller.GetCatalog("movies", studio: "A24", favorite: true, unwatched: true, country: "USA", person: "Celine Song", minRating: 7.5)).Result);
+        var ctrlCatalog = Assert.IsType<TvCatalogResponse>(ctrlResult.Value);
+        Assert.Equal("Past Lives", Assert.Single(ctrlCatalog.Items).Title);
+    }
+
+    [Fact]
+    public void CatalogFacetsFavoritesAndPlaylistsWorkWithMediaFiltering()
+    {
+        using var context = new CompanionTestContext();
+        var user = CreateUser();
+        var (service, _, userData, _, _, eventHub, _) = CreateHarness(context, user);
+        using var _hub = eventHub;
+
+        var movie1 = new Movie
+        {
+            Id = Guid.NewGuid(),
+            Name = "Movie A",
+            ProductionYear = 2024,
+            Genres = ["Sci-Fi", "Drama"],
+            Studios = ["A24", "Warner Bros."],
+            ProductionLocations = ["USA", "UK"],
+        };
+        var movie2 = new Movie
+        {
+            Id = Guid.NewGuid(),
+            Name = "Movie B",
+            ProductionYear = 2022,
+            Genres = ["Sci-Fi"],
+            Studios = ["A24"],
+            ProductionLocations = ["USA"],
+        };
+        var series1 = new Series
+        {
+            Id = Guid.NewGuid(),
+            Name = "Series X",
+            ProductionYear = 2025,
+            Genres = ["Thriller"],
+            Studios = ["HBO"],
+            ProductionLocations = ["UK"],
+        };
+        var album1 = new MusicAlbum
+        {
+            Id = Guid.NewGuid(),
+            Name = "Album 2020",
+            ProductionYear = 2020,
+            Genres = ["Rock"],
+        };
+        var album2 = new MusicAlbum
+        {
+            Id = Guid.NewGuid(),
+            Name = "Album 2024",
+            ProductionYear = 2024,
+            Genres = ["Rock"],
+        };
+        var playlist = new TestPlaylist([movie1, movie2])
+        {
+            Id = Guid.NewGuid(),
+            Name = "Weekend Watch",
+            DateCreated = new DateTime(2026, 2, 1),
+            ImageInfos = [new ItemImageInfo { Type = ImageType.Primary, Path = "/art/pl.jpg" }],
+        };
+
+        context.Manager.Setup(m => m.GetItemList(It.Is<InternalItemsQuery>(q =>
+                q.IncludeItemTypes.Contains(BaseItemKind.Movie)
+                && q.IncludeItemTypes.Contains(BaseItemKind.Series)
+                && !q.IncludeItemTypes.Contains(BaseItemKind.MusicAlbum))))
+            .Returns([movie1, movie2, series1]);
+        context.Manager.Setup(m => m.GetItemList(It.Is<InternalItemsQuery>(q =>
+                q.IncludeItemTypes.Length == 1 && q.IncludeItemTypes[0] == BaseItemKind.Movie)))
+            .Returns([movie1, movie2]);
+        context.Manager.Setup(m => m.GetItemList(It.Is<InternalItemsQuery>(q =>
+                q.IncludeItemTypes.Length == 1 && q.IncludeItemTypes[0] == BaseItemKind.Series)))
+            .Returns([series1]);
+        context.Manager.Setup(m => m.GetItemList(It.Is<InternalItemsQuery>(q =>
+                q.IncludeItemTypes.Length == 1 && q.IncludeItemTypes[0] == BaseItemKind.MusicAlbum)))
+            .Returns([album1, album2]);
+        context.Manager.Setup(m => m.GetItemList(It.Is<InternalItemsQuery>(q =>
+                q.IncludeItemTypes.Contains(BaseItemKind.Movie)
+                && q.IncludeItemTypes.Contains(BaseItemKind.Series)
+                && q.IncludeItemTypes.Contains(BaseItemKind.MusicAlbum))))
+            .Returns([movie1, movie2, series1, album1, album2]);
+        context.Manager.Setup(m => m.GetItemList(It.Is<InternalItemsQuery>(q =>
+                q.IncludeItemTypes.Length == 1 && q.IncludeItemTypes[0] == BaseItemKind.Playlist)))
+            .Returns([playlist]);
+
+        context.Manager.Setup(m => m.GetPeople(movie1)).Returns(
+        [
+            new PersonInfo { Name = "Denis Villeneuve", Type = PersonKind.Director },
+            new PersonInfo { Name = "Timothee Chalamet", Type = PersonKind.Actor },
+        ]);
+        context.Manager.Setup(m => m.GetPeople(movie2)).Returns(
+        [
+            new PersonInfo { Name = "Denis Villeneuve", Type = PersonKind.Director },
+            new PersonInfo { Name = "Timothee Chalamet", Type = PersonKind.Actor },
+            new PersonInfo { Name = "Rebecca Ferguson", Type = PersonKind.Actor },
+        ]);
+        context.Manager.Setup(m => m.GetPeople(series1)).Returns(
+        [
+            new PersonInfo { Name = "Ben Stiller", Type = PersonKind.Director },
+            new PersonInfo { Name = "Adam Scott", Type = PersonKind.Actor },
+        ]);
+
+        userData.Setup(u => u.GetUserData(user, movie1)).Returns(new UserItemData { Key = "m1", IsFavorite = true });
+        userData.Setup(u => u.GetUserData(user, album2)).Returns(new UserItemData { Key = "a2", IsFavorite = true });
+
+        // video_genres (all vs ?media=series)
+        var allVideoGenres = service.GetCatalog(user, "video_genres")!;
+        Assert.Equal("Sci-Fi", allVideoGenres.Items[0].Title);
+        Assert.Equal("facet", allVideoGenres.Items[0].Kind);
+        Assert.Equal("2", allVideoGenres.Items[0].Subtitle);
+        Assert.Equal(2, allVideoGenres.Items[0].ItemCount);
+
+        var seriesGenres = service.GetCatalog(user, "video_genres", media: "series")!;
+        var onlyThriller = Assert.Single(seriesGenres.Items);
+        Assert.Equal("Thriller", onlyThriller.Id);
+        Assert.Equal("1", onlyThriller.Subtitle);
+
+        // years (descending) & ?media=movies
+        var allYears = service.GetCatalog(user, "years")!;
+        Assert.Equal(["2025", "2024", "2022"], allYears.Items.Select(y => y.Title).ToArray());
+        var movieYears = service.GetCatalog(user, "years", media: "movies")!;
+        Assert.Equal(["2024", "2022"], movieYears.Items.Select(y => y.Title).ToArray());
+
+        // music_years (descending)
+        var musicYears = service.GetCatalog(user, "music_years")!;
+        Assert.Equal(["2024", "2020"], musicYears.Items.Select(y => y.Title).ToArray());
+        Assert.All(musicYears.Items, y => Assert.Equal("facet", y.Kind));
+
+        // studios (descending frequency)
+        var studios = service.GetCatalog(user, "studios")!;
+        Assert.Equal("A24", studios.Items[0].Title);
+        Assert.Equal("2", studios.Items[0].Subtitle);
+
+        // countries
+        var countries = service.GetCatalog(user, "countries")!;
+        Assert.Equal(["UK", "USA"], countries.Items.Select(c => c.Title).ToArray()); // both count=2, alpha tie-break
+        Assert.Equal("2", countries.Items[0].Subtitle);
+
+        // directors & actors
+        var directors = service.GetCatalog(user, "directors")!;
+        Assert.Equal("Denis Villeneuve", directors.Items[0].Title);
+        Assert.Equal("2", directors.Items[0].Subtitle);
+
+        var actors = service.GetCatalog(user, "actors")!;
+        Assert.Equal("Timothee Chalamet", actors.Items[0].Title);
+        Assert.Equal("2", actors.Items[0].Subtitle);
+
+        // favorites (across movies, series, albums)
+        var favorites = service.GetCatalog(user, "favorites", sort: "title")!;
+        Assert.Equal(["Album 2024", "Movie A"], favorites.Items.Select(f => f.Title).ToArray());
+        Assert.All(favorites.Items, f => Assert.True(f.IsFavorite));
+
+        // playlists
+        var playlists = service.GetCatalog(user, "playlists")!;
+        var plItem = Assert.Single(playlists.Items);
+        Assert.Equal("playlist", plItem.Kind);
+        Assert.Equal(playlist.Id.ToString("N"), plItem.Id);
+        Assert.Equal("Weekend Watch", plItem.Title);
+        Assert.Equal(2, plItem.ItemCount);
+        Assert.Equal("2", plItem.Subtitle);
+        Assert.Equal($"/Items/{playlist.Id:N}/Images/Primary?format=Webp&maxWidth=600", plItem.Art.Poster);
+    }
+
+    [Fact]
+    public void HomeIncludesRandomAlbumsTopAlbumsAndPlaylistsWithStableRevision()
+    {
+        using var context = new CompanionTestContext();
+        var user = CreateUser();
+        var (service, _, userData, _, _, eventHub, _) = CreateHarness(context, user);
+        using var _hub = eventHub;
+
+        var albumA = new MusicAlbum { Id = Guid.NewGuid(), Name = "Album A", DateCreated = new DateTime(2025, 1, 1) };
+        var albumB = new MusicAlbum { Id = Guid.NewGuid(), Name = "Album B", DateCreated = new DateTime(2025, 2, 1) };
+        var albumC = new MusicAlbum { Id = Guid.NewGuid(), Name = "Album C", DateCreated = new DateTime(2025, 3, 1) };
+        var trackB1 = new Audio { Id = Guid.NewGuid(), Name = "T1", ParentId = albumB.Id, Album = "Album B" };
+        var trackB2 = new Audio { Id = Guid.NewGuid(), Name = "T2", ParentId = albumB.Id, Album = "Album B" };
+        var playlist = new TestPlaylist([trackB1]) { Id = Guid.NewGuid(), Name = "Chill Mix", DateCreated = new DateTime(2026, 1, 1) };
+
+        context.Manager.Setup(m => m.GetItemList(It.Is<InternalItemsQuery>(q => q.IncludeItemTypes.Contains(BaseItemKind.MusicAlbum))))
+            .Returns([albumA, albumB, albumC]);
+        context.Manager.Setup(m => m.GetItemList(It.Is<InternalItemsQuery>(q => q.IncludeItemTypes.Contains(BaseItemKind.Audio))))
+            .Returns([trackB1, trackB2]);
+        context.Manager.Setup(m => m.GetItemList(It.Is<InternalItemsQuery>(q => q.IncludeItemTypes.Contains(BaseItemKind.Playlist))))
+            .Returns([playlist]);
+
+        // Album A has direct PlayCount = 3; Album B has track plays 4 + 6 = 10; Album C has 0 plays
+        userData.Setup(u => u.GetUserData(user, albumA)).Returns(new UserItemData { Key = "a", PlayCount = 3 });
+        userData.Setup(u => u.GetUserData(user, trackB1)).Returns(new UserItemData { Key = "tb1", PlayCount = 4 });
+        userData.Setup(u => u.GetUserData(user, trackB2)).Returns(new UserItemData { Key = "tb2", PlayCount = 6 });
+
+        var home1 = service.GetHome(user, limit: 10);
+        var home2 = service.GetHome(user, limit: 10);
+
+        Assert.Equal(home1.Revision, home2.Revision);
+        Assert.Equal(3, home1.Shelves.RandomAlbums.Count);
+        Assert.Equal(["Album B", "Album A"], home1.Shelves.TopAlbums.Select(a => a.Title).ToArray());
+        var homePlaylist = Assert.Single(home1.Shelves.Playlists);
+        Assert.Equal("playlist", homePlaylist.Kind);
+        Assert.Equal("Chill Mix", homePlaylist.Title);
+        Assert.Equal(1, homePlaylist.ItemCount);
+
+        // Verify snake_case keys on TvHomeShelves
+        var json = JsonSerializer.Serialize(home1.Shelves);
+        using var doc = JsonDocument.Parse(json);
+        Assert.True(doc.RootElement.TryGetProperty("random_albums", out _));
+        Assert.True(doc.RootElement.TryGetProperty("top_albums", out _));
+        Assert.True(doc.RootElement.TryGetProperty("playlists", out _));
+        Assert.True(doc.RootElement.TryGetProperty("latest_albums", out _));
+
+        // Catalog sort=plays on albums also aggregates track plays
+        var topCatalog = service.GetCatalog(user, "albums", sort: "plays")!;
+        Assert.Equal(["Album B", "Album A", "Album C"], topCatalog.Items.Select(a => a.Title).ToArray());
+    }
+
+    [Fact]
+    public void CardSupportsPlaylistStreamsChaptersSegmentsAndExtendedMetadata()
+    {
+        using var context = new CompanionTestContext();
+        context.Config.TvPathMappings =
+        [
+            new TvPathMapping { ServerPrefix = @"P:\Movies", ClientPrefix = "smb://nas/Movies" },
+            new TvPathMapping { ServerPrefix = @"P:\Music", ClientPrefix = "smb://nas/Music" },
+        ];
+        var user = CreateUser();
+        var (service, _, userData, mediaSources, chapters, eventHub, _) = CreateHarness(context, user);
+        using var _hub = eventHub;
+
+        // 1. Movie card with streams, chapters, segments (intro + credits), countries, studios, is_favorite
+        var movie = new Movie
+        {
+            Id = Guid.NewGuid(),
+            Name = "Severance Special",
+            Path = @"P:\Movies\Severance.mkv",
+            ProductionLocations = ["USA", "UK"],
+            Studios = ["Red Hour", "Apple TV+"],
+            RunTimeTicks = TimeSpan.FromMinutes(50).Ticks,
+        };
+        context.Manager.Setup(m => m.GetItemById(movie.Id)).Returns(movie);
+        userData.Setup(u => u.GetUserData(user, movie)).Returns(new UserItemData { Key = "m", IsFavorite = true, Played = false });
+        mediaSources.Setup(m => m.GetMediaStreams(movie.Id)).Returns(
+        [
+            new MediaStream { Index = 0, Type = MediaStreamType.Video, Codec = "hevc", Width = 3840, Height = 2160 },
+            new MediaStream { Index = 1, Type = MediaStreamType.Audio, Language = "rus", Title = "Русский дубляж", Codec = "eac3", Channels = 6, IsDefault = true, IsForced = false },
+            new MediaStream { Index = 2, Type = MediaStreamType.Audio, Language = "eng", Codec = "truehd", Channels = 8, ChannelLayout = "7.1", IsDefault = false, IsForced = false },
+            new MediaStream { Index = 3, Type = MediaStreamType.Subtitle, Language = "rus", Title = "Форсированные", Codec = "subrip", IsDefault = true, IsForced = true },
+            new MediaStream { Index = 4, Type = MediaStreamType.Subtitle, Language = "eng", Title = "Full", Codec = "pgssub", IsDefault = false, IsForced = false },
+        ]);
+        chapters.Setup(c => c.GetChapters(movie.Id)).Returns(
+        [
+            new ChapterInfo { StartPositionTicks = 0, Name = "Cold Open" },
+            new ChapterInfo { StartPositionTicks = TimeSpan.FromSeconds(120).Ticks, Name = "Заставка" },
+            new ChapterInfo { StartPositionTicks = TimeSpan.FromSeconds(205).Ticks, Name = "Part 1" },
+            new ChapterInfo { StartPositionTicks = TimeSpan.FromSeconds(2820).Ticks, Name = "Титры" },
+        ]);
+
+        var movieCard = service.GetCard(user, movie.Id)!;
+        Assert.True(movieCard.IsFavorite);
+        Assert.Equal(["USA", "UK"], movieCard.Countries);
+        Assert.Equal(["Red Hour", "Apple TV+"], movieCard.Studios);
+
+        Assert.NotNull(movieCard.Streams);
+        Assert.Equal(2, movieCard.Streams!.Audio.Count);
+        Assert.Equal(1, movieCard.Streams.Audio[0].Index);
+        Assert.Equal("rus", movieCard.Streams.Audio[0].Language);
+        Assert.Equal("Русский дубляж", movieCard.Streams.Audio[0].Title);
+        Assert.Equal("eac3", movieCard.Streams.Audio[0].Codec);
+        Assert.Equal(6, movieCard.Streams.Audio[0].Channels);
+        Assert.True(movieCard.Streams.Audio[0].IsDefault);
+        Assert.False(string.IsNullOrWhiteSpace(movieCard.Streams.Audio[1].Title));
+
+        Assert.Equal(2, movieCard.Streams.Subtitles.Count);
+        Assert.Equal(3, movieCard.Streams.Subtitles[0].Index);
+        Assert.True(movieCard.Streams.Subtitles[0].IsForced);
+        Assert.True(movieCard.Streams.Subtitles[0].IsDefault);
+        Assert.Null(movieCard.Streams.Subtitles[0].Channels);
+
+        Assert.NotNull(movieCard.Chapters);
+        Assert.Equal(4, movieCard.Chapters!.Count);
+        Assert.Equal(120, movieCard.Chapters[1].StartSeconds);
+        Assert.Equal("Заставка", movieCard.Chapters[1].Name);
+
+        Assert.NotNull(movieCard.Segments);
+        Assert.Equal(120, movieCard.Segments!.IntroStartSeconds);
+        Assert.Equal(205, movieCard.Segments.IntroEndSeconds);
+        Assert.Equal(2820, movieCard.Segments.CreditsStartSeconds);
+
+        // Also test English intro/opening/credits keywords directly
+        var engSegments = TvCatalogService.ExtractSegmentsFromChapters(
+        [
+            new TvChapterItem { StartSeconds = 30, Name = "Opening Credits" },
+            new TvChapterItem { StartSeconds = 115, Name = "Scene 1" },
+            new TvChapterItem { StartSeconds = 2500, Name = "End Credits" },
+        ]);
+        Assert.Equal(30, engSegments!.IntroStartSeconds);
+        Assert.Equal(115, engSegments.IntroEndSeconds);
+        Assert.Equal(2500, engSegments.CreditsStartSeconds);
+
+        // 2. Music album card with composers (PersonKind.Composer)
+        var album = new MusicAlbum { Id = Guid.NewGuid(), Name = "Interstellar OST", AlbumArtists = ["Hans Zimmer"] };
+        context.Manager.Setup(m => m.GetItemById(album.Id)).Returns(album);
+        context.Manager.Setup(m => m.GetPeople(album)).Returns(
+        [
+            new PersonInfo { Name = "Hans Zimmer", Type = PersonKind.Composer },
+        ]);
+        var albumCard = service.GetCard(user, album.Id)!;
+        Assert.Equal(["Hans Zimmer"], albumCard.Composers);
+
+        // 3. Playlist card with mixed video + audio children and playback populated
+        var track = new Audio
+        {
+            Id = Guid.NewGuid(),
+            Name = "Cornfield Chase",
+            Artists = ["Hans Zimmer"],
+            RunTimeTicks = TimeSpan.FromSeconds(126).Ticks,
+            Path = @"P:\Music\Zimmer\01.flac",
+        };
+        var playlist = new TestPlaylist([movie, track])
+        {
+            Id = Guid.NewGuid(),
+            Name = "Favorites Mix",
+        };
+        context.Manager.Setup(m => m.GetItemById(playlist.Id)).Returns(playlist);
+
+        var playlistCard = service.GetCard(user, playlist.Id)!;
+        Assert.Equal("playlist", playlistCard.Kind);
+        Assert.Equal(2, playlistCard.ItemCount);
+        Assert.Equal("2", playlistCard.Subtitle);
+        Assert.NotNull(playlistCard.Items);
+        Assert.Equal(2, playlistCard.Items!.Count);
+        Assert.Equal("smb://nas/Movies/Severance.mkv", playlistCard.Items[0].Playback!.DirectPath);
+        Assert.Equal("smb://nas/Music/Zimmer/01.flac", playlistCard.Items[1].Playback!.DirectPath);
+        Assert.Equal($"/Audio/{track.Id:N}/stream?static=true", playlistCard.Items[1].Playback!.StreamPath);
+        var plTrack = Assert.Single(playlistCard.Tracks!);
+        Assert.Equal("Cornfield Chase", plTrack.Title);
+        Assert.Equal("smb://nas/Music/Zimmer/01.flac", plTrack.Playback.DirectPath);
+
+        // Verify snake_case JSON keys
+        var cardJson = JsonSerializer.Serialize(movieCard);
+        using var doc = JsonDocument.Parse(cardJson);
+        Assert.True(doc.RootElement.TryGetProperty("is_favorite", out _));
+        Assert.True(doc.RootElement.TryGetProperty("countries", out _));
+        Assert.True(doc.RootElement.TryGetProperty("studios", out _));
+        Assert.True(doc.RootElement.TryGetProperty("streams", out var streamsJson));
+        Assert.True(streamsJson.TryGetProperty("audio", out _));
+        Assert.True(streamsJson.TryGetProperty("subtitles", out _));
+        Assert.True(doc.RootElement.TryGetProperty("chapters", out _));
+        Assert.True(doc.RootElement.TryGetProperty("segments", out var segJson));
+        Assert.True(segJson.TryGetProperty("intro_start_seconds", out _));
+        Assert.True(segJson.TryGetProperty("intro_end_seconds", out _));
+        Assert.True(segJson.TryGetProperty("credits_start_seconds", out _));
+    }
+
+    [Fact]
+    public async Task UserDataEndpointTogglesPlayedFavoriteResetResumeAndPublishesSseEvent()
+    {
+        using var context = new CompanionTestContext();
+        var user = CreateUser();
+        var (_, controller, userDataMock, _, _, eventHub, _) = CreateHarness(context, user);
+        using var _hub = eventHub;
+        using var sub = eventHub.Subscribe();
+
+        var movie = new Movie { Id = Guid.NewGuid(), Name = "Matrix" };
+        var stored = new UserItemData
+        {
+            Key = movie.Id.ToString("N"),
+            Played = false,
+            PlayCount = 0,
+            IsFavorite = false,
+            PlaybackPositionTicks = TimeSpan.FromMinutes(25).Ticks,
+        };
+        context.Manager.Setup(m => m.GetItemById(movie.Id)).Returns(movie);
+        userDataMock.Setup(u => u.GetUserData(user, movie)).Returns(stored);
+
+        // 1. Toggle favorite = true
+        var favResult = Assert.IsType<OkObjectResult>(
+            (await controller.UpdateUserData(movie.Id.ToString("N"), new TvUserDataUpdateRequest { Favorite = true })).Result);
+        var favBody = Assert.IsType<TvUserDataUpdateResponse>(favResult.Value);
+        Assert.True(favBody.Ok);
+        Assert.Equal(movie.Id.ToString("N"), favBody.ItemId);
+        Assert.True(favBody.IsFavorite);
+        Assert.False(favBody.Played);
+        Assert.Equal(1500, favBody.ResumeSeconds);
+        userDataMock.Verify(u => u.SaveUserData(user, movie, stored, UserDataSaveReason.UpdateUserRating, It.IsAny<CancellationToken>()), Times.Once);
+
+        Assert.True(sub.Reader.TryRead(out var favEvent));
+        Assert.Equal("playback_changed", favEvent.Kind);
+        Assert.Equal("playback", favEvent.Scope);
+        Assert.Equal(movie.Id.ToString("N"), favEvent.ItemId);
+
+        // 2. Mark played = true -> resets resume position to 0, increments PlayCount from 0 to 1, sets LastPlayedDate
+        var playedResult = Assert.IsType<OkObjectResult>(
+            (await controller.UpdateUserData(movie.Id.ToString("N"), new TvUserDataUpdateRequest { Played = true })).Result);
+        var playedBody = Assert.IsType<TvUserDataUpdateResponse>(playedResult.Value);
+        Assert.True(playedBody.Played);
+        Assert.Equal(0, playedBody.ResumeSeconds);
+        Assert.Equal(1, stored.PlayCount);
+        Assert.NotNull(stored.LastPlayedDate);
+        userDataMock.Verify(u => u.SaveUserData(user, movie, stored, UserDataSaveReason.TogglePlayed, It.IsAny<CancellationToken>()), Times.Once);
+        Assert.True(sub.Reader.TryRead(out _));
+
+        // 3. Reset resume explicitly
+        stored.PlaybackPositionTicks = TimeSpan.FromMinutes(10).Ticks;
+        var resetResult = Assert.IsType<OkObjectResult>(
+            (await controller.UpdateUserData(movie.Id.ToString("N"), new TvUserDataUpdateRequest { ResetResume = true })).Result);
+        var resetBody = Assert.IsType<TvUserDataUpdateResponse>(resetResult.Value);
+        Assert.Equal(0, resetBody.ResumeSeconds);
+        Assert.Equal(0, stored.PlaybackPositionTicks);
+
+        // 4. Error cases: invalid GUID -> 400, empty request -> 400, missing item -> 404, EnableTvApi=false -> 404
+        Assert.IsType<BadRequestObjectResult>((await controller.UpdateUserData("not-a-guid", new TvUserDataUpdateRequest { Favorite = true })).Result);
+        Assert.IsType<BadRequestObjectResult>((await controller.UpdateUserData(movie.Id.ToString("N"), new TvUserDataUpdateRequest())).Result);
+        Assert.IsType<NotFoundObjectResult>((await controller.UpdateUserData(Guid.NewGuid().ToString("N"), new TvUserDataUpdateRequest { Played = false })).Result);
+
+        context.Config.EnableTvApi = false;
+        Assert.IsType<NotFoundResult>((await controller.UpdateUserData(movie.Id.ToString("N"), new TvUserDataUpdateRequest { Favorite = false })).Result);
+
+        // Verify snake_case JSON on response
+        var json = JsonSerializer.Serialize(favBody);
+        using var doc = JsonDocument.Parse(json);
+        Assert.True(doc.RootElement.TryGetProperty("ok", out _));
+        Assert.True(doc.RootElement.TryGetProperty("item_id", out _));
+        Assert.True(doc.RootElement.TryGetProperty("played", out _));
+        Assert.True(doc.RootElement.TryGetProperty("is_favorite", out _));
+        Assert.True(doc.RootElement.TryGetProperty("resume_seconds", out _));
+    }
+
+    [Fact]
+    public async Task DiagnosticsEndpointReturnsAdminDetailsHidesMappingsForNonAdminAndTracksCounts()
+    {
+        using var context = new CompanionTestContext();
+        var existingDir = Path.Combine(context.Root, "ExistingMovies");
+        Directory.CreateDirectory(existingDir);
+        var missingDir = Path.Combine(context.Root, "MissingSeries");
+
+        context.Config.TvPathMappings =
+        [
+            new TvPathMapping { ServerPrefix = existingDir, ClientPrefix = "smb://nas/Movies" },
+            new TvPathMapping { ServerPrefix = missingDir, ClientPrefix = "smb://nas/Series" },
+        ];
+        context.Manager.Setup(m => m.GetVirtualFolders()).Returns(new List<VirtualFolderInfo>
+        {
+            new() { Name = "Фильмы", CollectionType = CollectionTypeOptions.movies, Locations = [existingDir] },
+            new() { Name = "Музыка", CollectionType = CollectionTypeOptions.music, Locations = ["/mnt/m1", "/mnt/m2"] },
+        });
+
+        // Admin user
+        var admin = CreateUser("Admin", isAdmin: true);
+        var (_, adminController, _, _, _, adminHub, adminRegistry) = CreateHarness(context, admin);
+        using var _adminHub = adminHub;
+        using var sse1 = adminHub.Subscribe();
+        using var sse2 = adminHub.Subscribe();
+        Assert.Equal(2, adminHub.ActiveClientCount);
+
+        adminRegistry.Register(Path.Combine(existingDir, "Dune (2021)"), "438631", null, "movie", "Дюна");
+        Assert.Equal(1, adminRegistry.ActiveHintCount);
+
+        var adminOk = Assert.IsType<OkObjectResult>((await adminController.GetDiagnostics()).Result);
+        var adminDiag = Assert.IsType<TvDiagnosticsResponse>(adminOk.Value);
+        Assert.Equal(1, adminDiag.ApiVersion);
+        Assert.Equal("1.1.0", adminDiag.CompanionVersion);
+        Assert.Equal("srv-99999", adminDiag.ServerId);
+        Assert.Equal("Admin", adminDiag.UserName);
+        Assert.True(adminDiag.IsAdministrator);
+        Assert.Equal(2, adminDiag.ActiveSseClients);
+        Assert.Equal(1, adminDiag.HandoffHintsCount);
+
+        Assert.Equal(2, adminDiag.PathMappings.Count);
+        Assert.Equal(existingDir, adminDiag.PathMappings[0].ServerPrefix);
+        Assert.Equal("smb://nas/Movies", adminDiag.PathMappings[0].ClientPrefix);
+        Assert.True(adminDiag.PathMappings[0].ServerPathExists);
+        Assert.False(adminDiag.PathMappings[1].ServerPathExists);
+
+        Assert.Equal(2, adminDiag.Libraries.Count);
+        Assert.Equal("Фильмы", adminDiag.Libraries[0].Name);
+        Assert.Equal("movies", adminDiag.Libraries[0].CollectionType);
+        Assert.Equal(1, adminDiag.Libraries[0].LocationsCount);
+        Assert.Equal(2, adminDiag.Libraries[1].LocationsCount);
+
+        // Non-admin user must NOT see server_prefix / path_mappings
+        var viewer = CreateUser("Viewer", isAdmin: false);
+        var (_, viewerController, _, _, _, viewerHub, _) = CreateHarness(context, viewer);
+        using var _viewerHub = viewerHub;
+
+        var viewerOk = Assert.IsType<OkObjectResult>((await viewerController.GetDiagnostics()).Result);
+        var viewerDiag = Assert.IsType<TvDiagnosticsResponse>(viewerOk.Value);
+        Assert.False(viewerDiag.IsAdministrator);
+        Assert.Empty(viewerDiag.PathMappings);
+        Assert.Equal(2, viewerDiag.Libraries.Count);
+
+        // Verify strict snake_case JSON
+        var json = JsonSerializer.Serialize(adminDiag);
+        using var doc = JsonDocument.Parse(json);
+        Assert.True(doc.RootElement.TryGetProperty("api_version", out _));
+        Assert.True(doc.RootElement.TryGetProperty("companion_version", out _));
+        Assert.True(doc.RootElement.TryGetProperty("server_id", out _));
+        Assert.True(doc.RootElement.TryGetProperty("user_name", out _));
+        Assert.True(doc.RootElement.TryGetProperty("is_administrator", out _));
+        Assert.True(doc.RootElement.TryGetProperty("artwork_available", out _));
+        Assert.True(doc.RootElement.TryGetProperty("artwork_revision", out _));
+        Assert.True(doc.RootElement.TryGetProperty("active_sse_clients", out _));
+        Assert.True(doc.RootElement.TryGetProperty("handoff_hints_count", out _));
+        Assert.True(doc.RootElement.TryGetProperty("path_mappings", out var pmJson));
+        Assert.True(pmJson[0].TryGetProperty("server_prefix", out _));
+        Assert.True(pmJson[0].TryGetProperty("client_prefix", out _));
+        Assert.True(pmJson[0].TryGetProperty("server_path_exists", out _));
+        Assert.True(doc.RootElement.TryGetProperty("libraries", out var libJson));
+        Assert.True(libJson[0].TryGetProperty("collection_type", out _));
+        Assert.True(libJson[0].TryGetProperty("locations_count", out _));
+
+        // Disabled TV API returns 404
+        context.Config.EnableTvApi = false;
+        Assert.IsType<NotFoundResult>((await adminController.GetDiagnostics()).Result);
+    }
+
+    [Fact]
+    public void PlaylistLinkedChildrenFallbackEventScopeAndNullChapterRepositoryWorkSafely()
+    {
+        using var context = new CompanionTestContext();
+        var user = CreateUser();
+
+        var movie = new Movie { Id = Guid.NewGuid(), Name = "Linked Movie", Path = "/movies/linked.mkv" };
+        var audio = new Audio { Id = Guid.NewGuid(), Name = "Linked Track", Path = "/music/track.flac" };
+        var plainPlaylist = new Playlist
+        {
+            Id = Guid.NewGuid(),
+            Name = "Plain Linked Playlist",
+            PlaylistMediaType = MediaType.Audio,
+            LinkedChildren = [new LinkedChild { ItemId = movie.Id }, new LinkedChild { ItemId = audio.Id }],
+        };
+        var videoPlaylist = new Playlist { Id = Guid.NewGuid(), Name = "Video Playlist", PlaylistMediaType = MediaType.Video };
+
+        Assert.Equal("music", TvEventBridge.ResolveLibraryScope(plainPlaylist));
+        Assert.Equal("video", TvEventBridge.ResolveLibraryScope(videoPlaylist));
+
+        // Construct service with chapterRepository = null to verify optional DI safety
+        var artworkIndex = new ArtworkIndex(
+            NullLogger<ArtworkIndex>.Instance,
+            new Mock<IHttpClientFactory>().Object,
+            context.Manager.Object);
+        var service = new TvCatalogService(
+            context.Manager.Object,
+            new Mock<IUserDataManager>().Object,
+            new Mock<IMediaSourceManager>().Object,
+            new Mock<IProviderManager>().Object,
+            new Mock<IFileSystem>().Object,
+            new Mock<IServerApplicationHost>().Object,
+            artworkIndex,
+            new TvArtworkResolver(artworkIndex, null, context.Manager.Object),
+            NullLogger<TvCatalogService>.Instance,
+            chapterRepository: null);
+
+        context.Manager.Setup(m => m.GetItemById(movie.Id)).Returns(movie);
+        context.Manager.Setup(m => m.GetItemById(audio.Id)).Returns(audio);
+        context.Manager.Setup(m => m.GetItemById(plainPlaylist.Id)).Returns(plainPlaylist);
+        context.Manager.Setup(m => m.GetItemList(It.Is<InternalItemsQuery>(q => q.ItemIds.Length == 2)))
+            .Returns([movie, audio]);
+
+        var movieCard = service.GetCard(user, movie.Id)!;
+        Assert.Null(movieCard.Chapters);
+        Assert.Null(movieCard.Segments);
+
+        var plCard = service.GetCard(user, plainPlaylist.Id)!;
+        Assert.Equal("playlist", plCard.Kind);
+        Assert.Equal(2, plCard.Items!.Count);
+        Assert.Single(plCard.Tracks!);
+    }
+}

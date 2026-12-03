@@ -81,6 +81,15 @@ public sealed class TvHomeShelves
 
     [JsonPropertyName("recently_played_albums")]
     public IReadOnlyList<TvSummaryItem> RecentlyPlayedAlbums { get; set; } = [];
+
+    [JsonPropertyName("random_albums")]
+    public IReadOnlyList<TvSummaryItem> RandomAlbums { get; set; } = [];
+
+    [JsonPropertyName("top_albums")]
+    public IReadOnlyList<TvSummaryItem> TopAlbums { get; set; } = [];
+
+    [JsonPropertyName("playlists")]
+    public IReadOnlyList<TvSummaryItem> Playlists { get; set; } = [];
 }
 
 public sealed class TvArtInfo
@@ -217,6 +226,13 @@ public class TvSummaryItem
 
     [JsonPropertyName("played")]
     public bool Played { get; set; }
+
+    [JsonPropertyName("is_favorite")]
+    public bool IsFavorite { get; set; }
+
+    [JsonPropertyName("item_count")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? ItemCount { get; set; }
 
     [JsonPropertyName("tmdb_id")]
     public string? TmdbId { get; set; }
@@ -373,6 +389,85 @@ public sealed class TvCardResponse : TvSummaryItem
     [JsonPropertyName("albums")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<TvSummaryItem>? Albums { get; set; }
+
+    [JsonPropertyName("countries")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? Countries { get; set; }
+
+    [JsonPropertyName("studios")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? Studios { get; set; }
+
+    [JsonPropertyName("composers")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? Composers { get; set; }
+
+    [JsonPropertyName("streams")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public TvStreamsInfo? Streams { get; set; }
+
+    [JsonPropertyName("chapters")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<TvChapterItem>? Chapters { get; set; }
+
+    [JsonPropertyName("segments")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public TvSegmentsInfo? Segments { get; set; }
+}
+
+public sealed class TvStreamItem
+{
+    [JsonPropertyName("index")]
+    public int Index { get; init; }
+
+    [JsonPropertyName("language")]
+    public string? Language { get; init; }
+
+    [JsonPropertyName("title")]
+    public string? Title { get; init; }
+
+    [JsonPropertyName("codec")]
+    public string? Codec { get; init; }
+
+    [JsonPropertyName("channels")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? Channels { get; init; }
+
+    [JsonPropertyName("is_default")]
+    public bool IsDefault { get; init; }
+
+    [JsonPropertyName("is_forced")]
+    public bool IsForced { get; init; }
+}
+
+public sealed class TvStreamsInfo
+{
+    [JsonPropertyName("audio")]
+    public IReadOnlyList<TvStreamItem> Audio { get; init; } = [];
+
+    [JsonPropertyName("subtitles")]
+    public IReadOnlyList<TvStreamItem> Subtitles { get; init; } = [];
+}
+
+public sealed class TvChapterItem
+{
+    [JsonPropertyName("start_seconds")]
+    public int StartSeconds { get; init; }
+
+    [JsonPropertyName("name")]
+    public string Name { get; init; } = string.Empty;
+}
+
+public sealed class TvSegmentsInfo
+{
+    [JsonPropertyName("intro_start_seconds")]
+    public int? IntroStartSeconds { get; init; }
+
+    [JsonPropertyName("intro_end_seconds")]
+    public int? IntroEndSeconds { get; init; }
+
+    [JsonPropertyName("credits_start_seconds")]
+    public int? CreditsStartSeconds { get; init; }
 }
 
 public sealed class TvSeasonEpisodesResponse
@@ -505,4 +600,94 @@ public sealed class TvConnectedEvent
 
     [JsonPropertyName("revision")]
     public string Revision { get; init; } = string.Empty;
+}
+
+public sealed class TvUserDataUpdateRequest
+{
+    [JsonPropertyName("played")]
+    public bool? Played { get; set; }
+
+    [JsonPropertyName("favorite")]
+    public bool? Favorite { get; set; }
+
+    [JsonPropertyName("reset_resume")]
+    public bool? ResetResume { get; set; }
+}
+
+public sealed class TvUserDataUpdateResponse
+{
+    [JsonPropertyName("ok")]
+    public bool Ok { get; set; }
+
+    [JsonPropertyName("item_id")]
+    public string ItemId { get; set; } = string.Empty;
+
+    [JsonPropertyName("played")]
+    public bool Played { get; set; }
+
+    [JsonPropertyName("is_favorite")]
+    public bool IsFavorite { get; set; }
+
+    [JsonPropertyName("resume_seconds")]
+    public int ResumeSeconds { get; set; }
+}
+
+public sealed class TvDiagnosticsPathMapping
+{
+    [JsonPropertyName("server_prefix")]
+    public string ServerPrefix { get; init; } = string.Empty;
+
+    [JsonPropertyName("client_prefix")]
+    public string ClientPrefix { get; init; } = string.Empty;
+
+    [JsonPropertyName("server_path_exists")]
+    public bool ServerPathExists { get; init; }
+}
+
+public sealed class TvDiagnosticsLibrary
+{
+    [JsonPropertyName("name")]
+    public string Name { get; init; } = string.Empty;
+
+    [JsonPropertyName("collection_type")]
+    public string? CollectionType { get; init; }
+
+    [JsonPropertyName("locations_count")]
+    public int LocationsCount { get; init; }
+}
+
+public sealed class TvDiagnosticsResponse
+{
+    [JsonPropertyName("api_version")]
+    public int ApiVersion { get; init; } = 1;
+
+    [JsonPropertyName("companion_version")]
+    public string CompanionVersion { get; init; } = string.Empty;
+
+    [JsonPropertyName("server_id")]
+    public string ServerId { get; init; } = string.Empty;
+
+    [JsonPropertyName("user_name")]
+    public string UserName { get; init; } = string.Empty;
+
+    [JsonPropertyName("is_administrator")]
+    public bool IsAdministrator { get; init; }
+
+    [JsonPropertyName("artwork_available")]
+    public bool ArtworkAvailable { get; init; }
+
+    [JsonPropertyName("artwork_revision")]
+    public string ArtworkRevision { get; init; } = string.Empty;
+
+    [JsonPropertyName("active_sse_clients")]
+    public int ActiveSseClients { get; init; }
+
+    [JsonPropertyName("handoff_hints_count")]
+    public int HandoffHintsCount { get; init; }
+
+    [JsonPropertyName("path_mappings")]
+    public IReadOnlyList<TvDiagnosticsPathMapping> PathMappings { get; init; } = [];
+
+    [JsonPropertyName("libraries")]
+    public IReadOnlyList<TvDiagnosticsLibrary> Libraries { get; init; } = [];
 }

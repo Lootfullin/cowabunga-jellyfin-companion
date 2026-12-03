@@ -4,6 +4,7 @@ using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.Audio;
 using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.Playlists;
 using MediaBrowser.Model.Entities;
 
 namespace Jellyfin.Plugin.Companion.Modules.Tv;
@@ -114,6 +115,18 @@ public sealed class TvArtworkResolver
                 Fanart = ResolveBackdrop(audioItem)
                     ?? (album is not null ? ResolveBackdrop(album) : null),
                 Thumb = primary,
+            };
+        }
+
+        if (item is Playlist playlistItem)
+        {
+            var primary = ResolveJellyfinImageUrl(playlistItem, ImageType.Primary, 600);
+            return new TvArtInfo
+            {
+                Poster = primary,
+                Logo = ResolveJellyfinImageUrl(playlistItem, ImageType.Logo, 600),
+                Fanart = ResolveBackdrop(playlistItem),
+                Thumb = ResolveJellyfinImageUrl(playlistItem, ImageType.Thumb, 600) ?? primary,
             };
         }
 
