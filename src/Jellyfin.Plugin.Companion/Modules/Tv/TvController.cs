@@ -1,10 +1,13 @@
 using System.Security.Claims;
+using System.Text;
+using System.Text.Json;
 using Jellyfin.Data;
 using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Database.Implementations.Enums;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Net;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
 
@@ -19,17 +22,22 @@ public sealed class TvController : ControllerBase
 
     private readonly TvCatalogService _catalog;
     private readonly IUserManager _userManager;
+    private readonly TvEventHub? _eventHub;
     private readonly IAuthorizationContext? _authorizationContext;
 
     public TvController(
         TvCatalogService catalog,
         IUserManager userManager,
+        TvEventHub? eventHub = null,
         IAuthorizationContext? authorizationContext = null)
     {
         _catalog = catalog;
         _userManager = userManager;
+        _eventHub = eventHub;
         _authorizationContext = authorizationContext;
     }
+
+    internal TimeSpan SseKeepaliveInterval { get; set; } = TimeSpan.FromSeconds(25);
 
     [HttpGet("status")]
     public async Task<ActionResult<TvStatusResponse>> GetStatus()
@@ -138,14 +146,110 @@ public sealed class TvController : ControllerBase
 
     [HttpPost("library/refresh")]
     public async Task<ActionResult<TvLibraryRefreshResponse>> RefreshLibrary(
-        [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] TvLibraryRefreshRequest? request = null)
+        [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] TvLibraryRefreshRequest? request = null,
+        CancellationToken cancellationToken = default)
     {
         if (!IsTvApiEnabled()) return NotFound();
         var user = await ResolveUserAsync().ConfigureAwait(false);
         if (user is null) return Unauthorized();
         if (!user.HasPermission(PermissionKind.IsAdministrator)) return Forbid();
-        var result = _catalog.TriggerRefresh(request);
+        var result = await _catalog.RefreshLibraryAsync(request, cancellationToken).ConfigureAwait(false);
         return Accepted(result);
+    }
+
+    [HttpGet("events")]
+    public async Task GetEvents()
+    {
+        if (!IsTvApiEnabled())
+        {
+            Response.StatusCode = StatusCodes.Status404NotFound;
+            return;
+        }
+
+        var user = await ResolveUserAsync().ConfigureAwait(false);
+        if (user is null)
+        {
+            Response.StatusCode = StatusCodes.Status401Unauthorized;
+            return;
+        }
+
+        var ct = HttpContext.RequestAborted;
+        Response.StatusCode = StatusCodes.Status200OK;
+        Response.ContentType = "text/event-stream; charset=utf-8";
+        Response.Headers.CacheControl = "no-cache";
+        Response.Headers["X-Accel-Buffering"] = "no";
+
+        var revision = _catalog.GetCurrentRevision(user);
+        var connectedPayload = JsonSerializer.Serialize(new TvConnectedEvent
+        {
+            ApiVersion = 1,
+            Revision = revision,
+        });
+
+        try
+        {
+            await WriteSseAsync($"event: connected\ndata: {connectedPayload}\n\n", ct).ConfigureAwait(false);
+
+            if (_eventHub is null)
+            {
+                while (!ct.IsCancellationRequested)
+                {
+                    await Task.Delay(SseKeepaliveInterval, ct).ConfigureAwait(false);
+                    await WriteSseAsync(": ping\n\n", ct).ConfigureAwait(false);
+                }
+
+                return;
+            }
+
+            using var subscription = _eventHub.Subscribe();
+            var reader = subscription.Reader;
+
+            while (!ct.IsCancellationRequested)
+            {
+                using var keepaliveCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                keepaliveCts.CancelAfter(SseKeepaliveInterval);
+
+                bool hasData;
+                try
+                {
+                    hasData = await reader.WaitToReadAsync(keepaliveCts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                {
+                    await WriteSseAsync(": ping\n\n", ct).ConfigureAwait(false);
+                    continue;
+                }
+
+                if (!hasData)
+                {
+                    break;
+                }
+
+                var builder = new StringBuilder();
+                while (reader.TryRead(out var tvEvent))
+                {
+                    var payload = JsonSerializer.Serialize(tvEvent);
+                    builder.Append("event: ").Append(tvEvent.Kind).Append('\n')
+                        .Append("data: ").Append(payload).Append("\n\n");
+                }
+
+                if (builder.Length > 0)
+                {
+                    await WriteSseAsync(builder.ToString(), ct).ConfigureAwait(false);
+                }
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // Normal client disconnect.
+        }
+    }
+
+    private async Task WriteSseAsync(string frame, CancellationToken cancellationToken)
+    {
+        var bytes = Encoding.UTF8.GetBytes(frame);
+        await Response.Body.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
+        await Response.Body.FlushAsync(cancellationToken).ConfigureAwait(false);
     }
 
     private static bool IsTvApiEnabled() => CompanionPlugin.GetConfiguration().EnableTvApi;

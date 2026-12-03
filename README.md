@@ -2,8 +2,10 @@
 
 ## 1.1.0
 
-- Добавлен модуль **Cowabunga TV API v1** (`/Cowabunga/Tv/v1/...`) с ответами в `snake_case`: `status`, `home`, `catalog/{kind}`, `cards/{id}`, `series/{seriesId}/seasons/{seasonId}/episodes`, `search`, `people/{name}/items`, `playback/report` и `library/refresh`.
-- Реализована политика **WebP-first** для TV API (`TvArtworkResolver`): постеры (`poster_big` → `poster_full` → `poster_mid` → `poster_small`) и логотипы (`logo_mid` → `logo_full` → `logo_small`) из облака `ArtworkIndex` с резервом на `/Items/{id}/Images/...?format=Webp`; существующий `ArtworkImageProvider` для Kodi/Jellyfin продолжает отдавать оригиналы JPEG/PNG.
+- Добавлен модуль **Cowabunga TV API v1** (`/Cowabunga/Tv/v1/...`) с ответами в `snake_case`: `status`, `home`, `catalog/{kind}`, `cards/{id}`, `series/{seriesId}/seasons/{seasonId}/episodes`, `search`, `people/{name}/items`, `playback/report`, `library/refresh` и живые события **SSE** (`GET /Cowabunga/Tv/v1/events` с `TvEventHub`, дебаунсом per scope, keepalive `: ping` раз в 25 с и автоматической подпиской на `ILibraryManager` и `ArtworkIndex`).
+- Добавлен **умный хэндовер после qBittorrent** (`TvHandoffRegistry` + `POST /Cowabunga/Tv/v1/library/refresh`): обратный маппинг `ClientPrefix → ServerPrefix`, реестр хинтов `tmdb_id`/`imdb_id` с TTL 24 ч и подхватом по точному файлу или папке раздачи в `RussianMovieProvider` и `RussianSeriesProvider`, а также мгновенная запись отсутствующих ID у незаблокированных элементов.
+- Добавлены выбор версии релиза (`playback.sources` из `MediaSources` с человекочитаемыми метками и опциональным `media_source_id` в `playback/report`), вычисление следующей серии (`next_episode` для `Episode` с переходом между сезонами и «Next Up» для `Series`) и полная поддержка **музыки** (`latest_albums`, `recently_played_albums`, каталоги `albums`/`artists`/`tracks`/`music_genres`, карточки альбома/артиста/трека, аудио-потоки `/Audio/{id}/stream?static=true` и поиск).
+- Реализована политика **WebP-first** для TV API (`TvArtworkResolver`): постеры (`poster_big` → `poster_full` → `poster_mid` → `poster_small`) и логотипы (`logo_mid` → `logo_full` → `logo_small`) из облака `ArtworkIndex` с резервом на `/Items/{id}/Images/...?format=Webp` (включая музыку с fallback трека на обложку альбома); существующий `ArtworkImageProvider` для Kodi/Jellyfin продолжает отдавать оригиналы JPEG/PNG.
 - Добавлены настройки `EnableTvApi` и `TvPathMappings` (`ServerPrefix => ClientPrefix`) в конфигурацию и на главную страницу Web UI (`Companion.html`), автоматическое извлечение технических бейджей (`resolution`, `dolby_vision`, `hdr`, `source`, `audio`, `audio_channels`, `container`, `bitrate`) и фоновое точечное обновление медиатеки для администраторов.
 
 ## 1.0.20
@@ -130,7 +132,7 @@ python scripts/package.py
 
 Администраторские API: `/CowabungaCompanion/Status`, `/CowabungaCompanion/ImportLegacy`, `/CowabungaCompanion/Artwork/Collections`, `/SmartResolver/Preview`, `/SmartResolver/History`, `/ChooseYourMeta/ConfigureLibraries`, `/ChooseYourMeta/RefreshArtworkPreferences`, `/ChooseYourMeta/MovieYearAudit`, `/ChooseYourMeta/MovieYearAudit/{id}/Candidates`, `/ChooseYourMeta/Status`.
 
-Cowabunga TV API v1 (авторизация токеном Jellyfin): `/Cowabunga/Tv/v1/status`, `/Cowabunga/Tv/v1/home`, `/Cowabunga/Tv/v1/catalog/{kind}`, `/Cowabunga/Tv/v1/cards/{id}`, `/Cowabunga/Tv/v1/series/{seriesId}/seasons/{seasonId}/episodes`, `/Cowabunga/Tv/v1/search`, `/Cowabunga/Tv/v1/people/{name}/items`, `/Cowabunga/Tv/v1/playback/report`, `/Cowabunga/Tv/v1/library/refresh` (только администратор).
+Cowabunga TV API v1 (авторизация токеном Jellyfin): `/Cowabunga/Tv/v1/status`, `/Cowabunga/Tv/v1/home`, `/Cowabunga/Tv/v1/catalog/{kind}` (`movies`, `series`, `collections`, `episodes`, `albums`, `artists`, `tracks`, `music_genres`), `/Cowabunga/Tv/v1/cards/{id}`, `/Cowabunga/Tv/v1/series/{seriesId}/seasons/{seasonId}/episodes`, `/Cowabunga/Tv/v1/search`, `/Cowabunga/Tv/v1/people/{name}/items`, `/Cowabunga/Tv/v1/playback/report`, `/Cowabunga/Tv/v1/events` (SSE), `/Cowabunga/Tv/v1/library/refresh` (только администратор).
 
 ## Исходники и лицензии
 

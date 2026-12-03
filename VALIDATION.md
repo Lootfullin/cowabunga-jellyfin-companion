@@ -1,6 +1,14 @@
 # Проверка 1.1.0
 
-386 тестов Companion (включая 15 новых тестов `TvArtworkResolverTests` и `TvCatalogServiceTests`) и JavaScript всех четырёх страниц настроек прошли. Проверены все 9 маршрутов `/Cowabunga/Tv/v1/...`, WebP-first приоритет облачных обложек с fallback на Jellyfin WebP, маппинг сетевых путей `ServerPrefix => ClientPrefix`, синхронизация прогресса `playback/report` (порог 90% для `Played`), точечный `library/refresh` с проверкой прав администратора, отключение через `EnableTvApi=false` (HTTP 404) и сохранение настроек в `Companion.html`. Живая проверка на сервере Jellyfin и приставке Ugoos T5 запланирована перед слиянием `feat/tv-api` в `main`.
+400 тестов Companion (включая 29 тестов модуля TV API v1: `TvArtworkResolverTests`, `TvCatalogServiceTests`, `TvEventHubTests`, `TvHandoffRegistryTests`) и JavaScript всех четырёх страниц настроек прошли (0 ошибок, 0 предупреждений компилятора). Проверены все маршруты `/Cowabunga/Tv/v1/...`:
+- живые события SSE (`GET /Cowabunga/Tv/v1/events`, `TvEventHub` с bounded-каналом `DropOldest` и дебаунсом per scope, `TvEventBridge` на события `ILibraryManager` и `ArtworkIndex`, keepalive `: ping` и отключение при `EnableTvApi=false`);
+- умный хэндовер после qBittorrent (`TvHandoffRegistry` с TTL 24 ч, лимитом 256 записей, защитой границ сегмента, отклонением `..`, `\0`, голых корней и корней библиотек/маппингов, обратный маппинг `ClientPrefix → ServerPrefix` в `POST /Cowabunga/Tv/v1/library/refresh`, мгновенная запись отсутствующих `Tmdb`/`Imdb` ID у незаблокированных элементов и автоматический подхват хинтов в `RussianMovieProvider` и `RussianSeriesProvider`);
+- выбор версии релиза (`playback.sources` из `MediaSources` с человекочитаемыми метками и опциональный `media_source_id` в `playback/report`);
+- следующая серия `next_episode` с `playback` для `Episode` (включая переход на следующий сезон с пропуском Specials `season 0`) и «Next Up» для `Series`;
+- музыка через TV API (`latest_albums`, `recently_played_albums`, `catalog/albums|artists|tracks|music_genres`, сортировка `artist`, карточки альбома с треками `/Audio/{id}/stream?static=true` + `direct_path` и артиста с альбомами, поиск по альбомам/артистам и обложки WebP с fallback трека на альбом);
+- базовые сценарии v1: WebP-first приоритет облачных обложек с fallback на Jellyfin WebP, маппинг сетевых путей `ServerPrefix => ClientPrefix`, синхронизация прогресса `playback/report` (порог 90% для `Played`), точечный `library/refresh` с проверкой прав администратора и сохранение настроек в `Companion.html`.
+
+Живая проверка на сервере Jellyfin и приставке Ugoos T5 запланирована перед слиянием `feat/tv-api` в `main`.
 
 # Проверка 1.0.20
 

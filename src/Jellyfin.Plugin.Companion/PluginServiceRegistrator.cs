@@ -38,8 +38,11 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
         services.AddSingleton<ArtworkMediaWriter>();
         services.AddSingleton<ArtworkPreferenceRefreshService>();
         services.AddSingleton<CollectionNameSynchronizer>();
+        services.AddSingleton<TvEventHub>();
+        services.AddSingleton<TvHandoffRegistry>();
         services.AddSingleton<TvArtworkResolver>();
         services.AddSingleton<TvCatalogService>();
+        services.AddHostedService<TvEventBridge>();
         var original = services.LastOrDefault(s => s.ServiceType == typeof(ICollectionManager));
         if (original is not null)
         {
@@ -57,7 +60,7 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
 
 internal sealed class CompanionStartup(LibraryPolicy policy, LibraryConfigurator configurator, ArtworkCoordinator images,
     LegacyMigration migration, IServerApplicationHost applicationHost, ILogger<CompanionStartup> logger,
-    CollectionNameSynchronizer collectionNames) : BackgroundService
+    CollectionNameSynchronizer collectionNames, TvHandoffRegistry handoffRegistry) : BackgroundService
 {
     public override Task StartAsync(CancellationToken cancellationToken)
     {
@@ -65,6 +68,7 @@ internal sealed class CompanionStartup(LibraryPolicy policy, LibraryConfigurator
         CompanionPlugin.Libraries = configurator;
         CompanionPlugin.Images = images;
         CompanionPlugin.CollectionNames = collectionNames;
+        CompanionPlugin.HandoffRegistry = handoffRegistry;
         collectionNames.Start();
         CompanionPlugin.BlockedModules = migration.BlockedModules();
         return base.StartAsync(cancellationToken);
@@ -90,6 +94,7 @@ internal sealed class CompanionStartup(LibraryPolicy policy, LibraryConfigurator
         CompanionPlugin.Libraries = null;
         CompanionPlugin.Images = null;
         CompanionPlugin.CollectionNames = null;
+        CompanionPlugin.HandoffRegistry = null;
         collectionNames.Dispose();
     }
 }

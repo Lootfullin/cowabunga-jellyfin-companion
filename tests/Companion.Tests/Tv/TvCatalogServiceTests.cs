@@ -9,10 +9,12 @@ using Jellyfin.Plugin.Companion.Modules.Tv;
 using Jellyfin.Plugin.CustomArtwork;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Entities.Audio;
 using MediaBrowser.Controller.Entities.Movies;
 using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Providers;
+using MediaBrowser.Model.Dto;
 using MediaBrowser.Model.Entities;
 using MediaBrowser.Model.IO;
 using Microsoft.AspNetCore.Http;
@@ -612,5 +614,339 @@ public sealed class TvCatalogServiceTests
         Assert.Equal(2, copy.TvPathMappings.Count);
         Assert.Equal(@"P:\Movies", copy.TvPathMappings[0].ServerPrefix);
         Assert.Equal("smb://nas/Movies", copy.TvPathMappings[0].ClientPrefix);
+    }
+
+    [Fact]
+    public void CardBuildsMultipleMediaSourcesWithReadableLabelsAndKeepsV1Fields()
+    {
+        using var context = new CompanionTestContext();
+        context.Config.TvPathMappings = [new TvPathMapping { ServerPrefix = @"P:\Movies", ClientPrefix = "smb://nas/Movies" }];
+        var user = CreateUser();
+        var (service, _, _, mediaSources, _, _, _) = CreateHarness(context, user);
+
+        var movieId = Guid.NewGuid();
+        var movie = new Movie
+        {
+            Id = movieId,
+            Name = "Dune: Part Two",
+            Path = @"P:\Movies\Dune 2\Dune.Part.Two.2024.2160p.BDRemux.DV.mkv",
+        };
+        context.Manager.Setup(m => m.GetItemById(movieId)).Returns(movie);
+
+        var src4k = new MediaSourceInfo
+        {
+            Id = "src4k",
+            Name = "4K Remux",
+            Path = @"P:\Movies\Dune 2\Dune.Part.Two.2024.2160p.BDRemux.DV.mkv",
+            Container = "mkv",
+            Size = 75_000_000_000,
+            Bitrate = 68_000_000,
+            MediaStreams =
+            [
+                new MediaStream { Type = MediaStreamType.Video, Width = 3840, Height = 2160, DvProfile = 7, BitRate = 60_000_000 },
+                new MediaStream { Type = MediaStreamType.Audio, Codec = "truehd", Channels = 8, IsDefault = true, BitRate = 5_000_000 },
+            ],
+        };
+        var src1080 = new MediaSourceInfo
+        {
+            Id = "src1080",
+            Name = "1080p WEB-DL",
+            Path = @"P:\Movies\Dune 2\Dune.Part.Two.2024.1080p.WEB-DL.mp4",
+            Container = "mp4",
+            Size = 8_500_000_000,
+            Bitrate = 9_000_000,
+            MediaStreams =
+            [
+                new MediaStream { Type = MediaStreamType.Video, Width = 1920, Height = 1080, BitRate = 8_000_000 },
+                new MediaStream { Type = MediaStreamType.Audio, Codec = "eac3", Channels = 6, IsDefault = true, BitRate = 768_000 },
+            ],
+        };
+
+        mediaSources.Setup(m => m.GetStaticMediaSources(movie, false, null)).Returns([src4k, src1080]);
+
+        var card = service.GetCard(user, movieId)!;
+        Assert.NotNull(card.Playback);
+        Assert.Equal("src4k", card.Playback!.MediaSourceId);
+        Assert.Equal("smb://nas/Movies/Dune 2/Dune.Part.Two.2024.2160p.BDRemux.DV.mkv", card.Playback.DirectPath);
+        Assert.Equal($"/Videos/{movieId:N}/stream?static=true&MediaSourceId=src4k", card.Playback.StreamPath);
+        Assert.True(card.Playback.IsNetworkPath);
+
+        Assert.NotNull(card.Playback.Sources);
+        Assert.Equal(2, card.Playback.Sources!.Count);
+
+        var first = card.Playback.Sources[0];
+        Assert.Equal("src4k", first.Id);
+        Assert.Equal("BDRemux · 4K · Dolby Vision P7 · TrueHD 7.1", first.Name);
+        Assert.Equal("Dune.Part.Two.2024.2160p.BDRemux.DV.mkv", first.FileName);
+        Assert.Equal(75_000_000_000, first.Size);
+        Assert.Equal("smb://nas/Movies/Dune 2/Dune.Part.Two.2024.2160p.BDRemux.DV.mkv", first.DirectPath);
+        Assert.Equal($"/Videos/{movieId:N}/stream?static=true&MediaSourceId=src4k", first.StreamPath);
+        Assert.True(first.IsNetworkPath);
+        Assert.Equal("4K", first.Technical!.Resolution);
+
+        var second = card.Playback.Sources[1];
+        Assert.Equal("src1080", second.Id);
+        Assert.Equal("WEB-DL · 1080p · EAC3 5.1", second.Name);
+        Assert.Equal("Dune.Part.Two.2024.1080p.WEB-DL.mp4", second.FileName);
+        Assert.Equal(8_500_000_000, second.Size);
+        Assert.Equal($"/Videos/{movieId:N}/stream?static=true&MediaSourceId=src1080", second.StreamPath);
+
+        // Verify snake_case serialization of playback.sources and playback report media_source_id
+        var json = JsonSerializer.Serialize(card.Playback);
+        using var doc = JsonDocument.Parse(json);
+        Assert.True(doc.RootElement.TryGetProperty("sources", out var sourcesJson));
+        Assert.Equal(2, sourcesJson.GetArrayLength());
+        Assert.True(sourcesJson[0].TryGetProperty("file_name", out _));
+        Assert.True(sourcesJson[0].TryGetProperty("direct_path", out _));
+        Assert.True(sourcesJson[0].TryGetProperty("stream_path", out _));
+        Assert.True(sourcesJson[0].TryGetProperty("is_network_path", out _));
+
+        var reportRequest = JsonSerializer.Deserialize<TvPlaybackReportRequest>(
+            $$"""{"item_id":"{{movieId:N}}","event":"progress","position_seconds":60,"runtime_seconds":600,"media_source_id":"src1080"}""");
+        Assert.Equal("src1080", reportRequest!.MediaSourceId);
+    }
+
+    [Fact]
+    public void CardPopulatesNextEpisodeForEpisodeAcrossSeasonAndForSeriesNextUp()
+    {
+        using var context = new CompanionTestContext();
+        context.Config.TvPathMappings = [new TvPathMapping { ServerPrefix = @"P:\Series", ClientPrefix = "smb://nas/Series" }];
+        var user = CreateUser();
+        var (service, _, userData, _, _, _, _) = CreateHarness(context, user);
+
+        var series = new Series { Id = Guid.NewGuid(), Name = "Severance" };
+        var special = new Episode { Id = Guid.NewGuid(), Name = "Special", SeriesId = series.Id, ParentIndexNumber = 0, IndexNumber = 1, Path = @"P:\Series\Severance\S00E01.mkv" };
+        var s1e1 = new Episode { Id = Guid.NewGuid(), Name = "Good News About Hell", SeriesId = series.Id, ParentIndexNumber = 1, IndexNumber = 1, Path = @"P:\Series\Severance\S01E01.mkv" };
+        var s1e2 = new Episode { Id = Guid.NewGuid(), Name = "Half Loop", SeriesId = series.Id, ParentIndexNumber = 1, IndexNumber = 2, Path = @"P:\Series\Severance\S01E02.mkv" };
+        var s2e1 = new Episode { Id = Guid.NewGuid(), Name = "Hello, Ms. Cobel", SeriesId = series.Id, ParentIndexNumber = 2, IndexNumber = 1, Path = @"P:\Series\Severance\S02E01.mkv" };
+
+        context.Manager.Setup(m => m.GetItemById(series.Id)).Returns(series);
+        context.Manager.Setup(m => m.GetItemById(s1e1.Id)).Returns(s1e1);
+        context.Manager.Setup(m => m.GetItemById(s1e2.Id)).Returns(s1e2);
+        context.Manager.Setup(m => m.GetItemById(s2e1.Id)).Returns(s2e1);
+        context.Manager.Setup(m => m.GetItemList(It.Is<InternalItemsQuery>(q => q.IncludeItemTypes.Contains(BaseItemKind.Episode))))
+            .Returns([s2e1, special, s1e2, s1e1]);
+
+        // Episode S01E02 crosses season boundary to S02E01 (ignoring S00E01 special) and includes playback
+        var epCard = service.GetCard(user, s1e2.Id)!;
+        Assert.NotNull(epCard.NextEpisode);
+        Assert.Equal(s2e1.Id.ToString("N"), epCard.NextEpisode!.Id);
+        Assert.Equal(2, epCard.NextEpisode.SeasonNumber);
+        Assert.Equal(1, epCard.NextEpisode.EpisodeNumber);
+        Assert.NotNull(epCard.NextEpisode.Playback);
+        Assert.Equal("smb://nas/Series/Severance/S02E01.mkv", epCard.NextEpisode.Playback!.DirectPath);
+
+        // Final episode has no next_episode
+        var lastEpCard = service.GetCard(user, s2e1.Id)!;
+        Assert.Null(lastEpCard.NextEpisode);
+
+        // Series Next Up: 1) Unstarted -> S01E01 with playback
+        var unstartedCard = service.GetCard(user, series.Id)!;
+        Assert.NotNull(unstartedCard.NextEpisode);
+        Assert.Equal(s1e1.Id.ToString("N"), unstartedCard.NextEpisode!.Id);
+        Assert.NotNull(unstartedCard.NextEpisode.Playback);
+
+        // 2) S01E01 & S01E02 watched -> Next Up is S02E01
+        userData.Setup(u => u.GetUserData(user, s1e1)).Returns(new UserItemData { Key = "1", Played = true });
+        userData.Setup(u => u.GetUserData(user, s1e2)).Returns(new UserItemData { Key = "2", Played = true });
+        var afterS1Card = service.GetCard(user, series.Id)!;
+        Assert.Equal(s2e1.Id.ToString("N"), afterS1Card.NextEpisode!.Id);
+
+        // 3) S01E02 in-progress (resume_seconds > 0) takes priority
+        userData.Setup(u => u.GetUserData(user, s1e2)).Returns(new UserItemData
+        {
+            Key = "2",
+            Played = false,
+            PlaybackPositionTicks = TimeSpan.FromMinutes(12).Ticks,
+            LastPlayedDate = DateTime.UtcNow,
+        });
+        var inProgressCard = service.GetCard(user, series.Id)!;
+        Assert.Equal(s1e2.Id.ToString("N"), inProgressCard.NextEpisode!.Id);
+        Assert.Equal(720, inProgressCard.NextEpisode.ResumeSeconds);
+
+        // 4) All episodes watched -> null
+        userData.Setup(u => u.GetUserData(user, s1e2)).Returns(new UserItemData { Key = "2", Played = true });
+        userData.Setup(u => u.GetUserData(user, s2e1)).Returns(new UserItemData { Key = "3", Played = true });
+        var finishedCard = service.GetCard(user, series.Id)!;
+        Assert.Null(finishedCard.NextEpisode);
+    }
+
+    [Fact]
+    public void MusicHomeShelvesCatalogCardsAndSearchWorkEndToEnd()
+    {
+        using var context = new CompanionTestContext();
+        context.Config.TvPathMappings = [new TvPathMapping { ServerPrefix = @"P:\Music", ClientPrefix = "smb://nas/Music" }];
+        var user = CreateUser();
+        var (service, _, userData, _, _, _, _) = CreateHarness(context, user);
+
+        var pinkFloyd = new MusicArtist
+        {
+            Id = Guid.NewGuid(),
+            Name = "Pink Floyd",
+            Overview = "Progressive rock band",
+            Genres = ["Progressive Rock"],
+            DateCreated = new DateTime(2025, 1, 1),
+            ImageInfos = [new ItemImageInfo { Type = ImageType.Primary, Path = "/art/pf.jpg" }],
+        };
+        var daftPunk = new MusicArtist
+        {
+            Id = Guid.NewGuid(),
+            Name = "Daft Punk",
+            Genres = ["Electronic"],
+            DateCreated = new DateTime(2025, 2, 1),
+        };
+
+        var albumOld = new MusicAlbum
+        {
+            Id = Guid.NewGuid(),
+            Name = "Dark Side of the Moon",
+            ParentId = pinkFloyd.Id,
+            AlbumArtists = ["Pink Floyd"],
+            ProductionYear = 1973,
+            Genres = ["Progressive Rock", "Rock"],
+            DateCreated = new DateTime(2025, 1, 10),
+            ImageInfos = [new ItemImageInfo { Type = ImageType.Primary, Path = "/art/dsotm.jpg" }],
+        };
+        var albumNew = new MusicAlbum
+        {
+            Id = Guid.NewGuid(),
+            Name = "Random Access Memories",
+            ParentId = daftPunk.Id,
+            AlbumArtists = ["Daft Punk"],
+            ProductionYear = 2013,
+            Genres = ["Electronic"],
+            DateCreated = new DateTime(2026, 2, 10),
+        };
+        var albumPf2 = new MusicAlbum
+        {
+            Id = Guid.NewGuid(),
+            Name = "Wish You Were Here",
+            ParentId = pinkFloyd.Id,
+            AlbumArtists = ["Pink Floyd"],
+            ProductionYear = 1975,
+            Genres = ["Progressive Rock"],
+            DateCreated = new DateTime(2025, 6, 10),
+        };
+
+        var track1 = new Audio
+        {
+            Id = Guid.NewGuid(),
+            Name = "Speak to Me",
+            ParentId = albumOld.Id,
+            Album = albumOld.Name,
+            Artists = ["Pink Floyd"],
+            ParentIndexNumber = 1,
+            IndexNumber = 1,
+            RunTimeTicks = TimeSpan.FromSeconds(67).Ticks,
+            Path = @"P:\Music\Pink Floyd\DSOTM\01 - Speak to Me.flac",
+        };
+        var track2 = new Audio
+        {
+            Id = Guid.NewGuid(),
+            Name = "Time",
+            ParentId = albumOld.Id,
+            Album = albumOld.Name,
+            Artists = ["Pink Floyd"],
+            ParentIndexNumber = 1,
+            IndexNumber = 4,
+            RunTimeTicks = TimeSpan.FromSeconds(413).Ticks,
+            Path = @"P:\Music\Pink Floyd\DSOTM\04 - Time.flac",
+        };
+        var disc2Track = new Audio
+        {
+            Id = Guid.NewGuid(),
+            Name = "Bonus Live",
+            ParentId = albumOld.Id,
+            Album = albumOld.Name,
+            Artists = ["Pink Floyd"],
+            ParentIndexNumber = 2,
+            IndexNumber = 1,
+            RunTimeTicks = TimeSpan.FromSeconds(240).Ticks,
+            Path = @"P:\Music\Pink Floyd\DSOTM\CD2\01 - Bonus Live.flac",
+        };
+
+        context.Manager.Setup(m => m.GetItemById(pinkFloyd.Id)).Returns(pinkFloyd);
+        context.Manager.Setup(m => m.GetItemById(daftPunk.Id)).Returns(daftPunk);
+        context.Manager.Setup(m => m.GetItemById(albumOld.Id)).Returns(albumOld);
+        context.Manager.Setup(m => m.GetItemById(albumNew.Id)).Returns(albumNew);
+        context.Manager.Setup(m => m.GetItemById(track1.Id)).Returns(track1);
+        context.Manager.Setup(m => m.GetArtist("Pink Floyd")).Returns(pinkFloyd);
+        context.Manager.Setup(m => m.GetArtist("Daft Punk")).Returns(daftPunk);
+
+        context.Manager.Setup(m => m.GetItemList(It.Is<InternalItemsQuery>(q => q.IncludeItemTypes.Contains(BaseItemKind.MusicAlbum) && !q.IncludeItemTypes.Contains(BaseItemKind.Movie))))
+            .Returns([albumOld, albumNew, albumPf2]);
+        context.Manager.Setup(m => m.GetItemList(It.Is<InternalItemsQuery>(q => q.IncludeItemTypes.Contains(BaseItemKind.MusicArtist) && !q.IncludeItemTypes.Contains(BaseItemKind.Movie))))
+            .Returns([pinkFloyd, daftPunk]);
+        context.Manager.Setup(m => m.GetItemList(It.Is<InternalItemsQuery>(q => q.IncludeItemTypes.Contains(BaseItemKind.Audio))))
+            .Returns([disc2Track, track2, track1]);
+        context.Manager.Setup(m => m.GetItemList(It.Is<InternalItemsQuery>(q => q.IncludeItemTypes.Contains(BaseItemKind.Movie) && q.IncludeItemTypes.Contains(BaseItemKind.MusicAlbum))))
+            .Returns([albumOld, albumNew, albumPf2, pinkFloyd, daftPunk]);
+
+        userData.Setup(u => u.GetUserData(user, track2)).Returns(new UserItemData
+        {
+            Key = track2.Id.ToString("N"),
+            LastPlayedDate = new DateTime(2026, 3, 1, 18, 0, 0, DateTimeKind.Utc),
+        });
+
+        // 1. Home shelves: latest_albums & recently_played_albums
+        var home = service.GetHome(user, limit: 20);
+        Assert.Equal(3, home.Shelves.LatestAlbums.Count);
+        Assert.Equal(albumNew.Id.ToString("N"), home.Shelves.LatestAlbums[0].Id);
+        Assert.Equal("album", home.Shelves.LatestAlbums[0].Kind);
+        Assert.Equal("Daft Punk", home.Shelves.LatestAlbums[0].Artist);
+        Assert.Equal(daftPunk.Id.ToString("N"), home.Shelves.LatestAlbums[0].ArtistId);
+
+        var recentAlbum = Assert.Single(home.Shelves.RecentlyPlayedAlbums);
+        Assert.Equal(albumOld.Id.ToString("N"), recentAlbum.Id);
+
+        // 2. Catalog: albums (with genre filter & artist sort), artists, tracks, music_genres
+        var albumsByArtist = service.GetCatalog(user, "albums", sort: "artist")!;
+        Assert.Equal(["Random Access Memories", "Dark Side of the Moon", "Wish You Were Here"], albumsByArtist.Items.Select(i => i.Title).ToArray());
+
+        var electronicAlbums = service.GetCatalog(user, "albums", genre: "electronic")!;
+        Assert.Equal("Random Access Memories", Assert.Single(electronicAlbums.Items).Title);
+
+        var artistsCatalog = service.GetCatalog(user, "artists", sort: "title")!;
+        Assert.Equal(["Daft Punk", "Pink Floyd"], artistsCatalog.Items.Select(i => i.Title).ToArray());
+        Assert.All(artistsCatalog.Items, a => Assert.Equal("artist", a.Kind));
+
+        var tracksCatalog = service.GetCatalog(user, "tracks")!;
+        Assert.Equal(3, tracksCatalog.Total);
+        Assert.All(tracksCatalog.Items, t =>
+        {
+            Assert.Equal("track", t.Kind);
+            Assert.NotNull(t.Playback);
+            Assert.StartsWith("/Audio/", t.Playback!.StreamPath);
+        });
+
+        var genresCatalog = service.GetCatalog(user, "music_genres")!;
+        Assert.Equal(["Electronic", "Progressive Rock", "Rock"], genresCatalog.Items.Select(g => g.Title).ToArray());
+        Assert.All(genresCatalog.Items, g => Assert.Equal("genre", g.Kind));
+
+        // 3. Album card with sorted tracks and audio playback
+        var albumCard = service.GetCard(user, albumOld.Id)!;
+        Assert.Equal("album", albumCard.Kind);
+        Assert.Equal("Pink Floyd", albumCard.Artist);
+        Assert.Equal(pinkFloyd.Id.ToString("N"), albumCard.ArtistId);
+        Assert.NotNull(albumCard.Tracks);
+        Assert.Equal(["Speak to Me", "Time", "Bonus Live"], albumCard.Tracks!.Select(t => t.Title).ToArray());
+        Assert.Equal(1, albumCard.Tracks[0].Disc);
+        Assert.Equal(1, albumCard.Tracks[0].Index);
+        Assert.Equal(67, albumCard.Tracks[0].RuntimeSeconds);
+        Assert.Equal("smb://nas/Music/Pink Floyd/DSOTM/01 - Speak to Me.flac", albumCard.Tracks[0].Playback.DirectPath);
+        Assert.Equal($"/Audio/{track1.Id:N}/stream?static=true", albumCard.Tracks[0].Playback.StreamPath);
+        Assert.True(albumCard.Tracks[0].Playback.IsNetworkPath);
+
+        // 4. Artist card with albums sorted by year descending
+        var artistCard = service.GetCard(user, pinkFloyd.Id)!;
+        Assert.Equal("artist", artistCard.Kind);
+        Assert.NotNull(artistCard.Albums);
+        Assert.Equal(["Wish You Were Here", "Dark Side of the Moon"], artistCard.Albums!.Select(a => a.Title).ToArray());
+
+        // 5. Search finds albums and artists
+        var search = service.Search(user, "pink", limit: 20);
+        Assert.Single(search.Artists);
+        Assert.Equal("Pink Floyd", search.Artists[0].Title);
+        Assert.Equal(2, search.Albums.Count);
     }
 }

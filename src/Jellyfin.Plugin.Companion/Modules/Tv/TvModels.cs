@@ -75,6 +75,12 @@ public sealed class TvHomeShelves
 
     [JsonPropertyName("collections")]
     public IReadOnlyList<TvSummaryItem> Collections { get; set; } = [];
+
+    [JsonPropertyName("latest_albums")]
+    public IReadOnlyList<TvSummaryItem> LatestAlbums { get; set; } = [];
+
+    [JsonPropertyName("recently_played_albums")]
+    public IReadOnlyList<TvSummaryItem> RecentlyPlayedAlbums { get; set; } = [];
 }
 
 public sealed class TvArtInfo
@@ -119,6 +125,33 @@ public sealed class TvTechnicalInfo
     public long Bitrate { get; set; }
 }
 
+public sealed class TvMediaSourceItem
+{
+    [JsonPropertyName("id")]
+    public string Id { get; init; } = string.Empty;
+
+    [JsonPropertyName("name")]
+    public string Name { get; init; } = string.Empty;
+
+    [JsonPropertyName("file_name")]
+    public string? FileName { get; init; }
+
+    [JsonPropertyName("size")]
+    public long? Size { get; init; }
+
+    [JsonPropertyName("direct_path")]
+    public string? DirectPath { get; init; }
+
+    [JsonPropertyName("stream_path")]
+    public string StreamPath { get; init; } = string.Empty;
+
+    [JsonPropertyName("is_network_path")]
+    public bool IsNetworkPath { get; init; }
+
+    [JsonPropertyName("technical")]
+    public TvTechnicalInfo? Technical { get; init; }
+}
+
 public sealed class TvPlaybackInfo
 {
     [JsonPropertyName("direct_path")]
@@ -132,6 +165,10 @@ public sealed class TvPlaybackInfo
 
     [JsonPropertyName("media_source_id")]
     public string MediaSourceId { get; set; } = string.Empty;
+
+    [JsonPropertyName("sources")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<TvMediaSourceItem>? Sources { get; init; }
 }
 
 public class TvSummaryItem
@@ -196,6 +233,54 @@ public class TvSummaryItem
     [JsonPropertyName("playback")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public TvPlaybackInfo? Playback { get; set; }
+
+    [JsonPropertyName("artist")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Artist { get; set; }
+
+    [JsonPropertyName("artist_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ArtistId { get; set; }
+
+    [JsonPropertyName("album")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Album { get; set; }
+
+    [JsonPropertyName("album_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? AlbumId { get; set; }
+
+    [JsonPropertyName("track_number")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? TrackNumber { get; set; }
+
+    [JsonPropertyName("disc_number")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? DiscNumber { get; set; }
+}
+
+public sealed class TvTrackItem
+{
+    [JsonPropertyName("id")]
+    public string Id { get; set; } = string.Empty;
+
+    [JsonPropertyName("index")]
+    public int? Index { get; set; }
+
+    [JsonPropertyName("disc")]
+    public int? Disc { get; set; }
+
+    [JsonPropertyName("title")]
+    public string Title { get; set; } = string.Empty;
+
+    [JsonPropertyName("artist")]
+    public string? Artist { get; set; }
+
+    [JsonPropertyName("runtime_seconds")]
+    public int RuntimeSeconds { get; set; }
+
+    [JsonPropertyName("playback")]
+    public TvPlaybackInfo Playback { get; set; } = new();
 }
 
 public sealed class TvCatalogResponse
@@ -276,6 +361,18 @@ public sealed class TvCardResponse : TvSummaryItem
     [JsonPropertyName("items")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<TvSummaryItem>? Items { get; set; }
+
+    [JsonPropertyName("next_episode")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public TvSummaryItem? NextEpisode { get; set; }
+
+    [JsonPropertyName("tracks")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<TvTrackItem>? Tracks { get; set; }
+
+    [JsonPropertyName("albums")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<TvSummaryItem>? Albums { get; set; }
 }
 
 public sealed class TvSeasonEpisodesResponse
@@ -315,6 +412,12 @@ public sealed class TvSearchResponse
 
     [JsonPropertyName("people")]
     public IReadOnlyList<TvPersonSummary> People { get; set; } = [];
+
+    [JsonPropertyName("albums")]
+    public IReadOnlyList<TvSummaryItem> Albums { get; set; } = [];
+
+    [JsonPropertyName("artists")]
+    public IReadOnlyList<TvSummaryItem> Artists { get; set; } = [];
 }
 
 public sealed class TvPersonItemsResponse
@@ -342,6 +445,9 @@ public sealed class TvPlaybackReportRequest
 
     [JsonPropertyName("is_paused")]
     public bool IsPaused { get; set; }
+
+    [JsonPropertyName("media_source_id")]
+    public string? MediaSourceId { get; set; }
 }
 
 public sealed class TvPlaybackReportResponse
@@ -369,6 +475,15 @@ public sealed class TvLibraryRefreshRequest
 
     [JsonPropertyName("tmdb_id")]
     public string? TmdbId { get; set; }
+
+    [JsonPropertyName("imdb_id")]
+    public string? ImdbId { get; set; }
+
+    [JsonPropertyName("kind")]
+    public string? Kind { get; set; }
+
+    [JsonPropertyName("title")]
+    public string? Title { get; set; }
 }
 
 public sealed class TvLibraryRefreshResponse
@@ -378,4 +493,16 @@ public sealed class TvLibraryRefreshResponse
 
     [JsonPropertyName("scope")]
     public string Scope { get; set; } = string.Empty;
+
+    [JsonPropertyName("hint_recorded")]
+    public bool HintRecorded { get; set; }
+}
+
+public sealed class TvConnectedEvent
+{
+    [JsonPropertyName("api_version")]
+    public int ApiVersion { get; init; } = 1;
+
+    [JsonPropertyName("revision")]
+    public string Revision { get; init; } = string.Empty;
 }

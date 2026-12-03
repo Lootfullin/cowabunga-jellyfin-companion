@@ -17,6 +17,7 @@ public sealed class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
     internal static LibraryConfigurator? Libraries { get; set; }
     internal static ArtworkCoordinator? Images { get; set; }
     internal static RussianMetadata.CollectionNameSynchronizer? CollectionNames { get; set; }
+    internal static Modules.Tv.TvHandoffRegistry? HandoffRegistry { get; set; }
     internal static CompanionModule[] BlockedModules { get; set; } = [];
     public Plugin(IApplicationPaths applicationPaths, IXmlSerializer xmlSerializer)
         : base(applicationPaths, xmlSerializer) => Instance = this;

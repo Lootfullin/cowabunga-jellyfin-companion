@@ -70,6 +70,8 @@ public sealed partial class ArtworkIndex
 
     public string Revision { get; private set; } = string.Empty;
 
+    internal event EventHandler? IndexUpdated;
+
     public string IndexError
     {
         get { lock (_stateSync) return _indexError; }
@@ -171,9 +173,11 @@ public sealed partial class ArtworkIndex
     {
         if (!LibraryPolicy.Enabled(CompanionModule.Artwork)) return;
 
+        var shouldNotifyUpdated = false;
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            var previousRevision = Revision;
             IndexError = string.Empty;
             progress?.Report(1);
 
@@ -189,6 +193,8 @@ public sealed partial class ArtworkIndex
             BuildLibraryMap(_manifest, progress, cancellationToken);
             BuiltUtc = DateTime.UtcNow;
             Revision = _manifest.Revision;
+            shouldNotifyUpdated = !string.Equals(previousRevision, Revision, StringComparison.OrdinalIgnoreCase)
+                || ChangedItemIds.Count > 0;
             progress?.Report(100);
 
             _logger.LogInformation(
@@ -209,6 +215,7 @@ public sealed partial class ArtworkIndex
             or UnauthorizedAccessException
             or InvalidDataException)
         {
+            var previousRevision = Revision;
             IndexError = exception.Message;
             _logger.LogWarning(exception, "Custom Artwork: не удалось обновить индекс");
 
@@ -222,6 +229,8 @@ public sealed partial class ArtworkIndex
                 BuildLibraryMap(_manifest, progress, cancellationToken);
                 BuiltUtc = DateTime.UtcNow;
                 Revision = _manifest.Revision;
+                shouldNotifyUpdated = !string.Equals(previousRevision, Revision, StringComparison.OrdinalIgnoreCase)
+                    || ChangedItemIds.Count > 0;
                 progress?.Report(100);
                 _logger.LogInformation("Custom Artwork: используется последняя локальная копия индекса {Revision}", Revision);
             }
@@ -229,6 +238,11 @@ public sealed partial class ArtworkIndex
         finally
         {
             _gate.Release();
+        }
+
+        if (shouldNotifyUpdated)
+        {
+            IndexUpdated?.Invoke(this, EventArgs.Empty);
         }
     }
 

@@ -1,6 +1,7 @@
 using Jellyfin.Plugin.CustomArtwork;
 using MediaBrowser.Controller.Drawing;
 using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Entities.Audio;
 using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Model.Entities;
@@ -38,7 +39,11 @@ public sealed class TvArtworkResolver
         _libraryManager = libraryManager;
     }
 
-    public TvArtInfo Resolve(BaseItem item, Series? parentSeries = null, Season? parentSeason = null)
+    public TvArtInfo Resolve(
+        BaseItem item,
+        Series? parentSeries = null,
+        Season? parentSeason = null,
+        MusicAlbum? parentAlbum = null)
     {
         if (item is Episode episode)
         {
@@ -72,6 +77,46 @@ public sealed class TvArtworkResolver
             };
         }
 
+        if (item is MusicAlbum albumItem)
+        {
+            var primary = ResolveJellyfinImageUrl(albumItem, ImageType.Primary, 600);
+            return new TvArtInfo
+            {
+                Poster = primary,
+                Logo = ResolveJellyfinImageUrl(albumItem, ImageType.Logo, 600),
+                Fanart = ResolveBackdrop(albumItem),
+                Thumb = ResolveJellyfinImageUrl(albumItem, ImageType.Thumb, 600) ?? primary,
+            };
+        }
+
+        if (item is MusicArtist artistItem)
+        {
+            var primary = ResolveJellyfinImageUrl(artistItem, ImageType.Primary, 600);
+            return new TvArtInfo
+            {
+                Poster = primary,
+                Logo = ResolveJellyfinImageUrl(artistItem, ImageType.Logo, 600),
+                Fanart = ResolveBackdrop(artistItem),
+                Thumb = ResolveJellyfinImageUrl(artistItem, ImageType.Thumb, 600) ?? primary,
+            };
+        }
+
+        if (item is Audio audioItem)
+        {
+            var album = parentAlbum ?? ResolveParentAlbum(audioItem);
+            var primary = ResolveJellyfinImageUrl(audioItem, ImageType.Primary, 600)
+                ?? (album is not null ? ResolveJellyfinImageUrl(album, ImageType.Primary, 600) : null);
+            return new TvArtInfo
+            {
+                Poster = primary,
+                Logo = ResolveJellyfinImageUrl(audioItem, ImageType.Logo, 600)
+                    ?? (album is not null ? ResolveJellyfinImageUrl(album, ImageType.Logo, 600) : null),
+                Fanart = ResolveBackdrop(audioItem)
+                    ?? (album is not null ? ResolveBackdrop(album) : null),
+                Thumb = primary,
+            };
+        }
+
         return new TvArtInfo
         {
             Poster = ResolvePoster(item),
@@ -83,6 +128,23 @@ public sealed class TvArtworkResolver
 
     public string? ResolvePoster(BaseItem item)
     {
+        if (item is MusicAlbum or MusicArtist)
+        {
+            return ResolveJellyfinImageUrl(item, ImageType.Primary, 600);
+        }
+
+        if (item is Audio audio)
+        {
+            var own = ResolveJellyfinImageUrl(audio, ImageType.Primary, 600);
+            if (own is not null)
+            {
+                return own;
+            }
+
+            var album = ResolveParentAlbum(audio);
+            return album is not null ? ResolveJellyfinImageUrl(album, ImageType.Primary, 600) : null;
+        }
+
         var cloud = ResolveCloudWebp(item, isLogo: false);
         if (cloud is not null)
         {
@@ -254,6 +316,27 @@ public sealed class TvArtworkResolver
         try
         {
             return season.Series;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private MusicAlbum? ResolveParentAlbum(Audio audio)
+    {
+        if (_libraryManager is not null && audio.ParentId != Guid.Empty)
+        {
+            var byParent = _libraryManager.GetItemById(audio.ParentId) as MusicAlbum;
+            if (byParent is not null)
+            {
+                return byParent;
+            }
+        }
+
+        try
+        {
+            return audio.AlbumEntity;
         }
         catch
         {

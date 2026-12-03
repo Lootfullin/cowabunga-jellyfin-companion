@@ -4,6 +4,7 @@ using Jellyfin.Plugin.Companion.Modules.Tv;
 using Jellyfin.Plugin.CustomArtwork;
 using MediaBrowser.Controller.Drawing;
 using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Entities.Audio;
 using MediaBrowser.Controller.Entities.Movies;
 using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Model.Entities;
@@ -262,6 +263,69 @@ public sealed class TvArtworkResolverTests
         Assert.Equal($"/Items/{series.Id:N}/Images/Backdrop/0?format=Webp&maxWidth=1920", episodeArt.Fanart);
 
         Assert.Equal($"/Items/{person.Id:N}/Images/Primary?format=Webp&maxWidth=300", resolver.ResolvePortrait(person));
+    }
+
+    [Fact]
+    public void ResolvesMusicAlbumArtistAndTrackWithAlbumFallback()
+    {
+        using var context = new CompanionTestContext();
+        var artist = new MusicArtist
+        {
+            Id = Guid.NewGuid(),
+            Name = "Pink Floyd",
+            ImageInfos =
+            [
+                new ItemImageInfo { Type = ImageType.Primary, Path = "/music/artist.jpg" },
+                new ItemImageInfo { Type = ImageType.Backdrop, Path = "/music/artist_bg.jpg" },
+            ],
+        };
+        var album = new MusicAlbum
+        {
+            Id = Guid.NewGuid(),
+            Name = "Wish You Were Here",
+            ParentId = artist.Id,
+            ImageInfos =
+            [
+                new ItemImageInfo { Type = ImageType.Primary, Path = "/music/album.jpg" },
+                new ItemImageInfo { Type = ImageType.Backdrop, Path = "/music/album_bg.jpg" },
+            ],
+        };
+        var trackWithArt = new Audio
+        {
+            Id = Guid.NewGuid(),
+            Name = "Shine On You Crazy Diamond",
+            ParentId = album.Id,
+            ImageInfos = [new ItemImageInfo { Type = ImageType.Primary, Path = "/music/track.jpg" }],
+        };
+        var trackWithoutArt = new Audio
+        {
+            Id = Guid.NewGuid(),
+            Name = "Have a Cigar",
+            ParentId = album.Id,
+        };
+
+        context.Manager.Setup(m => m.GetItemById(album.Id)).Returns(album);
+
+        var index = new ArtworkIndex(NullLogger<ArtworkIndex>.Instance, new Mock<IHttpClientFactory>().Object, context.Manager.Object);
+        var resolver = new TvArtworkResolver(index, null, context.Manager.Object);
+
+        var artistArt = resolver.Resolve(artist);
+        Assert.Equal($"/Items/{artist.Id:N}/Images/Primary?format=Webp&maxWidth=600", artistArt.Poster);
+        Assert.Equal($"/Items/{artist.Id:N}/Images/Primary?format=Webp&maxWidth=600", artistArt.Thumb);
+        Assert.Equal($"/Items/{artist.Id:N}/Images/Backdrop/0?format=Webp&maxWidth=1920", artistArt.Fanart);
+
+        var albumArt = resolver.Resolve(album);
+        Assert.Equal($"/Items/{album.Id:N}/Images/Primary?format=Webp&maxWidth=600", albumArt.Poster);
+        Assert.Equal($"/Items/{album.Id:N}/Images/Primary?format=Webp&maxWidth=600", albumArt.Thumb);
+        Assert.Equal($"/Items/{album.Id:N}/Images/Backdrop/0?format=Webp&maxWidth=1920", albumArt.Fanart);
+
+        var ownTrackArt = resolver.Resolve(trackWithArt);
+        Assert.Equal($"/Items/{trackWithArt.Id:N}/Images/Primary?format=Webp&maxWidth=600", ownTrackArt.Poster);
+
+        var fallbackTrackArt = resolver.Resolve(trackWithoutArt);
+        Assert.Equal($"/Items/{album.Id:N}/Images/Primary?format=Webp&maxWidth=600", fallbackTrackArt.Poster);
+        Assert.Equal($"/Items/{album.Id:N}/Images/Primary?format=Webp&maxWidth=600", fallbackTrackArt.Thumb);
+        Assert.Equal($"/Items/{album.Id:N}/Images/Backdrop/0?format=Webp&maxWidth=1920", fallbackTrackArt.Fanart);
     }
 
     private sealed class ManifestHandler(ArtworkManifest manifest) : HttpMessageHandler

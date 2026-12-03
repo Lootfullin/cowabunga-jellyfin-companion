@@ -8,6 +8,7 @@ using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
+using Jellyfin.Plugin.Companion.Modules.Tv;
 using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Providers;
@@ -21,6 +22,7 @@ public partial class RussianSeriesProvider : IRemoteMetadataProvider<Series, Ser
 {
     private readonly CompanionHttpClientFactory _httpClients;
     private readonly ILogger<RussianSeriesProvider> _logger;
+    private readonly TvHandoffRegistry? _handoffRegistry;
     private CompanionPlugin CurrentPlugin => CompanionPlugin.Instance!;
 
     private const string TmdbApiBase = "https://api.themoviedb.org/3";
@@ -34,10 +36,12 @@ public partial class RussianSeriesProvider : IRemoteMetadataProvider<Series, Ser
 
     public RussianSeriesProvider(
         CompanionHttpClientFactory httpClients,
-        ILogger<RussianSeriesProvider> logger)
+        ILogger<RussianSeriesProvider> logger,
+        TvHandoffRegistry? handoffRegistry = null)
     {
         _httpClients = httpClients;
         _logger = logger;
+        _handoffRegistry = handoffRegistry;
     }
 
     public string Name => CompanionPlugin.MetadataProviderName;
@@ -52,6 +56,31 @@ public partial class RussianSeriesProvider : IRemoteMetadataProvider<Series, Ser
 
         string? imdbId = ExtractImdbId(info);
         int? tmdbId = MovieLookup.ExtractTmdbId(info.ProviderIds);
+
+        if (tmdbId is null && string.IsNullOrWhiteSpace(imdbId) && !string.IsNullOrWhiteSpace(info.Path))
+        {
+            var registry = _handoffRegistry ?? CompanionPlugin.HandoffRegistry;
+            if (registry is not null
+                && registry.TryResolve(info.Path, out var hint)
+                && (string.IsNullOrEmpty(hint.Kind) || string.Equals(hint.Kind, "tv", StringComparison.OrdinalIgnoreCase)))
+            {
+                if (int.TryParse(hint.TmdbId, NumberStyles.Integer, CultureInfo.InvariantCulture, out var hintTmdb) && hintTmdb > 0)
+                {
+                    tmdbId = hintTmdb;
+                }
+
+                if (!string.IsNullOrWhiteSpace(hint.ImdbId))
+                {
+                    imdbId = hint.ImdbId;
+                }
+
+                _logger.LogInformation(
+                    "RussianMetadata (Series): Applied TV handoff hint for '{Path}' (TmdbId={TmdbId}, ImdbId={ImdbId})",
+                    info.Path,
+                    tmdbId?.ToString(CultureInfo.InvariantCulture) ?? "N/A",
+                    imdbId ?? "N/A");
+            }
+        }
 
         _logger.LogInformation(
             "RussianMetadata (Series): GetMetadata — Name='{Name}', Path='{Path}', TmdbId={TmdbId}, ImdbId={ImdbId}",
