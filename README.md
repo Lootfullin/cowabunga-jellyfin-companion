@@ -1,5 +1,13 @@
 # Cowabunga Jellyfin Companion
 
+## 1.0.20
+
+- Очередь обложек `ArtworkCoordinator` защищена от сбоев ФС и бесконечных повторов удалённых ролей; в `ArtworkIndex` ошибки одиночных скачиваний отделены от статуса облачного индекса и синхронизированы снапшоты состояния.
+- Все провайдеры метаданных и изображений переведены на общий пул `CompanionHttpClientFactory` (`SocketsHttpHandler`) и единую атомарную запись JSON (`AtomicFileStore`).
+- Устранён лишний шум в Kodi Sync Queue: исправлен цикл регистровых дубликатов в `ReconcilePeopleTask`, сериалы возвращают `ItemUpdateType.None` при отсутствии изменений, уважают `IsLocked`/`LockedFields`, а `RussianMovieImageProvider` применяет `SelectPreferredLanguages` для `EnglishFirst`.
+- В `RussianSeriesProvider` исправлено экранирование SPARQL и отказоустойчивость опционального `/find/{imdbId}`; в `ArtworkMediaWriter` добавлены лимит потокового чтения и очистка записей удалённых элементов.
+- Контракт облачного индекса выровнен с Artwork Sync (`artwork_type`, сохранение `ё` + починка омоглифов в `CollectionKey`, лимит `collection_key` 128 символов); исправлены страницы настроек Web UI.
+
 ## 1.0.19
 
 Автоматическое обновление метаданных фильма продолжает работу по сохранённому TMDb ID, если дополнительная сверка по IMDb недоступна. При отсутствии сохранённого ID используется обычный поиск по названию и году.
@@ -88,7 +96,7 @@ https://raw.githubusercontent.com/Lootfullin/cowabunga-addons/main/manifest.json
 
 По умолчанию фоновые задачи заменяют только известные Companion изображения с неизменившимся содержимым. Вручную заменённое или неизвестное изображение сохраняется. Чтобы заменить существующие изображения других источников, явно включите соответствующую настройку на главной странице. Заблокированные карточки общая очередь не изменяет.
 
-Файлы рядом с медиа защищены отдельно. Их замена разрешается на странице Custom Artwork. В режиме хранения рядом с медиа удалённый Custom Artwork provider отключён для фильмов, сериалов и сезонов; файлы пишет локальный модуль. Коллекции всегда хранят изображения внутри Jellyfin. При переходе обратно к внутреннему хранению удаляются только управляемые файлы с совпадающим хешем и только в разрешённых медиатеках.
+Файлы рядом с медиа защищены отдельно. Их замена разрешается на странице Custom Artwork. В режиме хранения рядом с медиа (`MediaFolder`) фоновая запись изображений для фильмов, сериалов и сезонов делегируется `ArtworkMediaWriter` (фоновая очередь `ArtworkCoordinator` такие задания не дублирует), при этом провайдер Custom Artwork остаётся доступным для ручного поиска и просмотра обложек в интерфейсе Jellyfin. Коллекции всегда хранят изображения внутри служебной папки коллекций Jellyfin. При переходе обратно к внутреннему хранению удаляются только управляемые файлы с совпадающим хешем и только в разрешённых медиатеках; записи об удалённых из Jellyfin элементах автоматически очищаются из `managed-media-files.v1.json`.
 
 Эти правила относятся к действиям Companion. Ручная принудительная замена изображений средствами Jellyfin и работа сторонних плагинов подчиняются их собственным правилам.
 
@@ -114,7 +122,7 @@ python scripts/package.py
 
 Тесты включают исходные проверки распознавания, локализации и сопоставления artwork, а также все восемь сочетаний модулей, область действия медиатек, общую очередь, защиту ручных изображений, отказ облака и миграцию конфигурации. Подробности выполненной проверки — в `VALIDATION.md`.
 
-Администраторские API: `/CowabungaCompanion/Status`, `/CowabungaCompanion/ImportLegacy`, `/SmartResolver/Preview`, `/SmartResolver/History`, `/ChooseYourMeta/ConfigureLibraries`, `/ChooseYourMeta/RefreshArtworkPreferences`, `/ChooseYourMeta/Status`.
+Администраторские API: `/CowabungaCompanion/Status`, `/CowabungaCompanion/ImportLegacy`, `/CowabungaCompanion/Artwork/Collections`, `/SmartResolver/Preview`, `/SmartResolver/History`, `/ChooseYourMeta/ConfigureLibraries`, `/ChooseYourMeta/RefreshArtworkPreferences`, `/ChooseYourMeta/MovieYearAudit`, `/ChooseYourMeta/MovieYearAudit/{id}/Candidates`, `/ChooseYourMeta/Status`.
 
 ## Исходники и лицензии
 

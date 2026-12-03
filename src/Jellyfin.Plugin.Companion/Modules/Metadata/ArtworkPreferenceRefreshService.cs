@@ -1,9 +1,7 @@
 using Jellyfin.Data.Enums;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
-using MediaBrowser.Controller.Providers;
 using MediaBrowser.Model.Entities;
-using MediaBrowser.Model.IO;
 using Microsoft.Extensions.Logging;
 
 namespace RussianMetadata;
@@ -11,19 +9,13 @@ namespace RussianMetadata;
 public sealed class ArtworkPreferenceRefreshService
 {
     private readonly ILibraryManager _libraryManager;
-    private readonly IProviderManager _providerManager;
-    private readonly IFileSystem _fileSystem;
     private readonly ILogger<ArtworkPreferenceRefreshService> _logger;
 
     public ArtworkPreferenceRefreshService(
         ILibraryManager libraryManager,
-        IProviderManager providerManager,
-        IFileSystem fileSystem,
         ILogger<ArtworkPreferenceRefreshService> logger)
     {
         _libraryManager = libraryManager;
-        _providerManager = providerManager;
-        _fileSystem = fileSystem;
         _logger = logger;
     }
 

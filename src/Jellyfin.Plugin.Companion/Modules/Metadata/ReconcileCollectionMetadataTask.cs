@@ -1,4 +1,3 @@
-using System.Text;
 using System.Text.Json;
 using Jellyfin.Data.Enums;
 using MediaBrowser.Controller.Entities;
@@ -24,20 +23,17 @@ public sealed class ReconcileCollectionMetadataTask : IScheduledTask
     private readonly ILibraryManager _libraryManager;
     private readonly IProviderManager _providerManager;
     private readonly IFileSystem _fileSystem;
-    private readonly LibraryConfigurationService _configurationService;
     private readonly ILogger<ReconcileCollectionMetadataTask> _logger;
 
     public ReconcileCollectionMetadataTask(
         ILibraryManager libraryManager,
         IProviderManager providerManager,
         IFileSystem fileSystem,
-        LibraryConfigurationService configurationService,
         ILogger<ReconcileCollectionMetadataTask> logger)
     {
         _libraryManager = libraryManager;
         _providerManager = providerManager;
         _fileSystem = fileSystem;
-        _configurationService = configurationService;
         _logger = logger;
     }
 
@@ -58,7 +54,7 @@ public sealed class ReconcileCollectionMetadataTask : IScheduledTask
     {
         if (!LibraryPolicy.AllowsCollection(CompanionModule.Metadata)) return;
 
-        _configurationService.Apply();
+        CompanionPlugin.Libraries?.Apply();
         if (CompanionPlugin.CollectionNames is { } names)
             await names.ReconcileAsync(cancellationToken).ConfigureAwait(false);
         var localizationEnabled = CompanionPlugin.Instance?.Configuration.EnableRussianTitles == true;
@@ -124,7 +120,6 @@ public sealed class ReconcileCollectionMetadataTask : IScheduledTask
                 selected.Length,
                 candidates.Length);
         }
-
     }
 
     public IEnumerable<TaskTriggerInfo> GetDefaultTriggers()
@@ -173,23 +168,7 @@ public sealed class ReconcileCollectionMetadataTask : IScheduledTask
 
     private static void SaveState(CollectionReconciliationState state)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(StatePath)!);
-        var temporaryPath = $"{StatePath}.{Guid.NewGuid():N}.tmp";
-        try
-        {
-            File.WriteAllText(
-                temporaryPath,
-                JsonSerializer.Serialize(state, JsonOptions),
-                new UTF8Encoding(false));
-            File.Move(temporaryPath, StatePath, true);
-        }
-        finally
-        {
-            if (File.Exists(temporaryPath))
-            {
-                File.Delete(temporaryPath);
-            }
-        }
+        AtomicFileStore.WriteJson(StatePath, state, JsonOptions);
     }
 }
 

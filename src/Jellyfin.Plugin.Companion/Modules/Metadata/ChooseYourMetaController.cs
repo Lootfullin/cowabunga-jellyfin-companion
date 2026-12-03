@@ -16,31 +16,33 @@ namespace RussianMetadata;
 [Route("ChooseYourMeta")]
 public sealed class ChooseYourMetaController : ControllerBase
 {
-    private readonly LibraryConfigurationService _configurationService;
     private readonly ArtworkPreferenceRefreshService _artworkRefreshService;
     private readonly ILibraryManager _library;
+    private readonly CompanionHttpClientFactory _httpClients;
 
     public ChooseYourMetaController(
-        LibraryConfigurationService configurationService,
         ArtworkPreferenceRefreshService artworkRefreshService,
-        ILibraryManager library)
+        ILibraryManager library,
+        CompanionHttpClientFactory httpClients)
     {
-        _configurationService = configurationService;
         _artworkRefreshService = artworkRefreshService;
         _library = library;
+        _httpClients = httpClients;
     }
 
     [HttpPost("ConfigureLibraries")]
     public ActionResult<LibraryConfigurationResult> ConfigureLibraries()
     {
-        return Ok(_configurationService.Apply());
+        return Ok(new LibraryConfigurationResult(
+            CompanionPlugin.Libraries?.Apply() ?? [],
+            Array.Empty<string>()));
     }
 
     [HttpPost("RefreshArtworkPreferences")]
     public ActionResult<ArtworkPreferenceRefreshResult> RefreshArtworkPreferences(
         [FromBody] ArtworkPreferenceRefreshRequest request)
     {
-        _configurationService.Apply();
+        CompanionPlugin.Libraries?.Apply();
         return Ok(_artworkRefreshService.Queue(request));
     }
 
@@ -83,28 +85,36 @@ public sealed class ChooseYourMetaController : ControllerBase
         var key = TmdbApiKeyResolver.Resolve(config);
         if (string.IsNullOrWhiteSpace(key)) return StatusCode(503);
 
-        using var client = new HttpClient(RussianMovieProvider.CreateProxyHandler(config)) { Timeout = TimeSpan.FromSeconds(5) };
+        var client = _httpClients.GetProxiedClient(config);
         var candidates = await MovieManualSearch.SearchAsync(client, key,
             new MovieInfo { Name = mismatch.SearchTitle, Year = mismatch.FileYear },
-            CompanionPlugin.MetadataProviderName, cancellationToken, limit: 5);
+            CompanionPlugin.MetadataProviderName, cancellationToken, limit: 5).ConfigureAwait(false);
         return Ok(candidates.Where(candidate => MovieLookup.ScoreYear(mismatch.FileYear, candidate.ProductionYear) > 0).ToArray());
     }
 
     [HttpGet("Status")]
     public ActionResult<ChooseYourMetaStatus> GetStatus()
     {
-        var configuration =
-            CompanionPlugin.Instance?.Configuration ?? new Jellyfin.Plugin.Companion.Configuration.PluginConfiguration();
+        var configuration = CompanionPlugin.GetConfiguration();
+        var builtInTmdb = !string.IsNullOrWhiteSpace(TmdbApiKeyResolver.ResolveBuiltIn());
+        var customTmdb = !string.IsNullOrWhiteSpace(configuration.TmdbApiKey);
         return Ok(new ChooseYourMetaStatus(
-            !string.IsNullOrWhiteSpace(
-                TmdbApiKeyResolver.Resolve(configuration)),
-            !string.IsNullOrWhiteSpace(FanartApiKeyResolver.Resolve())));
+            builtInTmdb,
+            !string.IsNullOrWhiteSpace(FanartApiKeyResolver.Resolve()),
+            customTmdb,
+            builtInTmdb || customTmdb));
     }
 }
 
+public sealed record LibraryConfigurationResult(
+    IReadOnlyList<string> UpdatedLibraries,
+    IReadOnlyList<string> SkippedLibraries);
+
 public sealed record ChooseYourMetaStatus(
     bool JellyfinTmdbAvailable,
-    bool JellyfinFanartAvailable);
+    bool JellyfinFanartAvailable,
+    bool CustomTmdbKeyConfigured = false,
+    bool TmdbAvailable = false);
 
 public sealed record ArtworkPreferenceRefreshRequest(
     bool MoviePosters,

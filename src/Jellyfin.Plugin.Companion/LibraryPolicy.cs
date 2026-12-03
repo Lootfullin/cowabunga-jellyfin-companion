@@ -95,22 +95,34 @@ public sealed class LibraryPolicy(ILibraryManager libraryManager)
     {
         if (string.IsNullOrWhiteSpace(path)) return false;
         var candidates = GetLibraries()
-            .SelectMany(folder => (folder.Locations ?? []).Select(root => (folder.ItemId, Root: root)))
-            .Where(value => ContainsPath(value.Root, path))
+            .SelectMany(folder => (folder.Locations ?? []).Select(root => (folder.ItemId, Root: root, NormalizedRoot: NormalizeRoot(root))))
+            .Where(value => value.NormalizedRoot is not null && ContainsNormalizedPath(value.NormalizedRoot, path))
             .ToArray();
         if (candidates.Length == 0) return false;
-        var longest = candidates.Max(value => value.Root.TrimEnd('/', '\\').Length);
+        var longest = candidates.Max(value => value.NormalizedRoot!.Length);
         // Shared paths must be allowed in every equally specific library.
-        return candidates.Where(value => value.Root.TrimEnd('/', '\\').Length == longest)
+        return candidates.Where(value => value.NormalizedRoot!.Length == longest)
             .All(value => Guid.TryParse(value.ItemId, out var id) && ForLibrary(module, id));
     }
 
-    internal static bool ContainsPath(string root, string path)
+    internal static string? NormalizeRoot(string? root)
+    {
+        if (string.IsNullOrWhiteSpace(root)) return null;
+        try
+        {
+            return Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        }
+        catch (Exception error) when (error is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return null;
+        }
+    }
+
+    private static bool ContainsNormalizedPath(string normalizedRoot, string path)
     {
         try
         {
             var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-            var normalizedRoot = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
             var normalizedPath = Path.GetFullPath(path);
             return normalizedPath.Equals(normalizedRoot, comparison)
                 || normalizedPath.StartsWith(normalizedRoot + Path.DirectorySeparatorChar, comparison);
@@ -118,4 +130,7 @@ public sealed class LibraryPolicy(ILibraryManager libraryManager)
         catch (Exception error) when (error is ArgumentException or NotSupportedException or PathTooLongException)
         { return false; }
     }
+
+    internal static bool ContainsPath(string root, string path) =>
+        NormalizeRoot(root) is { } normalizedRoot && ContainsNormalizedPath(normalizedRoot, path);
 }

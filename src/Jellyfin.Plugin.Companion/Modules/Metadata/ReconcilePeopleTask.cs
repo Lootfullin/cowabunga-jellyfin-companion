@@ -32,7 +32,10 @@ public sealed class ReconcilePeopleTask(ILibraryManager library, ILogger<Reconci
             var items = library.GetItemList(new InternalItemsQuery
             {
                 IncludeItemTypes = [BaseItemKind.Movie, BaseItemKind.Series, BaseItemKind.Season, BaseItemKind.Episode], Recursive = true,
-                PersonIds = people.Where(person => aliases.ContainsKey(person.Name)).Select(person => person.Id).ToArray()
+                PersonIds = people
+                    .Where(person => !string.IsNullOrWhiteSpace(person.Name) && aliases.ContainsKey(person.Name))
+                    .Select(person => person.Id)
+                    .ToArray()
             });
             var updated = 0;
             for (var i = 0; i < items.Count; i++)
@@ -61,7 +64,7 @@ public sealed class ReconcilePeopleTask(ILibraryManager library, ILogger<Reconci
 
     internal static Dictionary<string, Person> BuildAliases(IEnumerable<Person> people)
     {
-        var all = people.ToArray();
+        var all = people.Where(p => p is not null && !string.IsNullOrWhiteSpace(p.Name)).ToArray();
         var aliases = new Dictionary<string, Person>(StringComparer.OrdinalIgnoreCase);
         var ambiguousNames = all.GroupBy(p => p.Name, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var group in all.Where(p => Identity(p) is not null).GroupBy(p => Identity(p)!))
@@ -72,7 +75,8 @@ public sealed class ReconcilePeopleTask(ILibraryManager library, ILogger<Reconci
             if (new[] { "Tmdb", "Imdb" }.Any(key => members.Select(p => p.GetProviderId(key)).Where(id => !string.IsNullOrWhiteSpace(id)).Distinct(StringComparer.OrdinalIgnoreCase).Count() > 1)) continue;
             var canonical = members.OrderByDescending(p => MovieTextLocalization.ContainsCyrillic(p.Name))
                 .ThenByDescending(p => p.HasImage(ImageType.Primary)).ThenBy(p => p.Id).First();
-            foreach (var member in members.Where(p => p.Name != canonical.Name)) aliases[member.Name] = canonical;
+            foreach (var member in members.Where(p => !string.Equals(p.Name, canonical.Name, StringComparison.OrdinalIgnoreCase)))
+                aliases[member.Name] = canonical;
         }
         return aliases;
     }
@@ -91,7 +95,9 @@ public sealed class ReconcilePeopleTask(ILibraryManager library, ILogger<Reconci
         var result = new List<PersonInfo>();
         foreach (var credit in credits)
         {
-            if (!aliases.TryGetValue(credit.Name, out var person)
+            if (string.IsNullOrWhiteSpace(credit.Name)
+                || !aliases.TryGetValue(credit.Name, out var person)
+                || string.Equals(credit.Name, person.Name, StringComparison.OrdinalIgnoreCase)
                 || credit.ProviderIds.Any(pair => person.ProviderIds.TryGetValue(pair.Key, out var value) && !string.Equals(pair.Value, value, StringComparison.OrdinalIgnoreCase)))
             {
                 // Database rows returned by GetPeople carry persistent Peoples.Id values.

@@ -22,6 +22,7 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
         services.AddSingleton<LibraryPolicy>();
         services.AddSingleton<LibraryConfigurator>();
         services.AddSingleton<LegacyMigration>();
+        services.AddSingleton<CompanionHttpClientFactory>();
         services.AddSingleton<ArtworkCoordinator>();
         services.AddHostedService<CompanionStartup>();
         services.AddHostedService(provider => provider.GetRequiredService<ArtworkCoordinator>());
@@ -34,8 +35,6 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
         services.AddSingleton<IItemResolver, NestedSeriesResolver>();
         services.AddSingleton<ArtworkIndex>();
         services.AddSingleton<ArtworkMediaWriter>();
-        services.AddSingleton<ArtworkLibraryConfigurator>();
-        services.AddSingleton<LibraryConfigurationService>();
         services.AddSingleton<ArtworkPreferenceRefreshService>();
         services.AddSingleton<CollectionNameSynchronizer>();
         var original = services.LastOrDefault(s => s.ServiceType == typeof(ICollectionManager));
@@ -81,13 +80,13 @@ internal sealed class CompanionStartup(LibraryPolicy policy, LibraryConfigurator
             catch (Exception error) { logger.LogWarning(error, "Companion could not apply library settings; will retry."); }
         } while (await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false));
     }
-    public override Task StopAsync(CancellationToken cancellationToken)
+    public override async Task StopAsync(CancellationToken cancellationToken)
     {
+        await base.StopAsync(cancellationToken).ConfigureAwait(false);
         CompanionPlugin.Policy = null;
         CompanionPlugin.Libraries = null;
         CompanionPlugin.Images = null;
         CompanionPlugin.CollectionNames = null;
         collectionNames.Dispose();
-        return base.StopAsync(cancellationToken);
     }
 }

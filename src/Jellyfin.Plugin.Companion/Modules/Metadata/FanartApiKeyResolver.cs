@@ -30,7 +30,12 @@ internal static class FanartApiKeyResolver
             var field = pluginType?.GetField(
                 "ApiKey",
                 BindingFlags.Public | BindingFlags.Static);
-            if (field?.GetRawConstantValue() is string apiKey
+            var rawValue = field is null
+                ? null
+                : field.IsLiteral
+                    ? field.GetRawConstantValue()
+                    : field.GetValue(null);
+            if (rawValue is string apiKey
                 && !string.IsNullOrWhiteSpace(apiKey))
             {
                 return apiKey;

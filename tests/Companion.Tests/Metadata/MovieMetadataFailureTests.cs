@@ -142,12 +142,7 @@ public sealed class MovieMetadataFailureTests
     }
 
     private static RussianMovieProvider CreateProvider(MetadataHandler handler) =>
-        new(new ClientFactory(handler), NullLogger<RussianMovieProvider>.Instance, _ => new HttpClient(handler, false));
-
-    private sealed class ClientFactory(HttpMessageHandler handler) : IHttpClientFactory
-    {
-        public HttpClient CreateClient(string name) => new(handler, false);
-    }
+        new(new CompanionHttpClientFactory((_, _) => handler, TimeSpan.Zero), NullLogger<RussianMovieProvider>.Instance);
 
     private sealed class MetadataHandler(string failure, int id, string title, int year) : HttpMessageHandler
     {

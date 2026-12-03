@@ -27,14 +27,22 @@ public sealed class ChooseYourMetaBoxSetImageProvider
     private const string TmdbApiBase = "https://api.themoviedb.org/3";
     private const string FanartApiBase =
         "https://webservice.fanart.tv/v3.2/movies";
-    private readonly Dictionary<string, HttpClient> _httpClients = [];
-    private readonly object _httpClientLock = new();
+    private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(30);
+    private readonly CompanionHttpClientFactory _httpClients;
     private readonly ILogger<ChooseYourMetaBoxSetImageProvider> _logger;
 
     public ChooseYourMetaBoxSetImageProvider(
+        CompanionHttpClientFactory httpClients,
         ILogger<ChooseYourMetaBoxSetImageProvider> logger)
     {
+        _httpClients = httpClients;
         _logger = logger;
+    }
+
+    internal ChooseYourMetaBoxSetImageProvider(
+        ILogger<ChooseYourMetaBoxSetImageProvider> logger)
+        : this(CompanionHttpClientFactory.Shared, logger)
+    {
     }
 
     public string Name => CompanionPlugin.MetadataImageProviderName;
@@ -133,13 +141,16 @@ public sealed class ChooseYourMetaBoxSetImageProvider
                 + "&language=ru-RU"
                 + "&append_to_response=images"
                 + "&include_image_language=ru,en";
-            using var response = await GetHttpClient(config).GetAsync(
+            using var response = await _httpClients.SendTmdbGetAsync(
+                config,
                 url,
-                cancellationToken);
+                RequestTimeout,
+                _logger,
+                cancellationToken).ConfigureAwait(false);
             if (response.IsSuccessStatusCode)
             {
                 var json = await response.Content.ReadAsStringAsync(
-                    cancellationToken);
+                    cancellationToken).ConfigureAwait(false);
                 var collection =
                     JsonSerializer.Deserialize<TmdbCollectionArtworkResponse>(
                         json,
@@ -177,13 +188,16 @@ public sealed class ChooseYourMetaBoxSetImageProvider
             var url =
                 $"{FanartApiBase}/{tmdbId.ToString(CultureInfo.InvariantCulture)}"
                 + $"?api_key={Uri.EscapeDataString(apiKey)}";
-            using var response = await GetHttpClient(config).GetAsync(
+            using var response = await _httpClients.SendTmdbGetAsync(
+                config,
                 url,
-                cancellationToken);
+                RequestTimeout,
+                _logger,
+                cancellationToken).ConfigureAwait(false);
             if (response.IsSuccessStatusCode)
             {
                 var json = await response.Content.ReadAsStringAsync(
-                    cancellationToken);
+                    cancellationToken).ConfigureAwait(false);
                 var artwork = JsonSerializer.Deserialize<FanartMovieArtwork>(
                     json,
                     JsonOptions.Default);
@@ -207,7 +221,7 @@ public sealed class ChooseYourMetaBoxSetImageProvider
         string url,
         CancellationToken cancellationToken)
     {
-        var response = await GetHttpClient(Configuration).GetAsync(url, cancellationToken).ConfigureAwait(false);
+        var response = await _httpClients.GetProxiedClient(Configuration).GetAsync(url, cancellationToken).ConfigureAwait(false);
         return CompanionPlugin.Images is { } images
             ? await images.TrackDownloadAsync(url, Name, response, cancellationToken).ConfigureAwait(false)
             : response;
@@ -215,59 +229,7 @@ public sealed class ChooseYourMetaBoxSetImageProvider
 
     public void Dispose()
     {
-        lock (_httpClientLock)
-        {
-            foreach (var client in _httpClients.Values)
-            {
-                client.Dispose();
-            }
-
-            _httpClients.Clear();
-        }
-    }
-
-    private HttpClient GetHttpClient(PluginConfiguration config)
-    {
-        var key = string.Join(
-            "\n",
-            config.ProxyUrl,
-            config.ProxyUsername,
-            config.ProxyPassword);
-        lock (_httpClientLock)
-        {
-            if (_httpClients.TryGetValue(key, out var existingClient))
-            {
-                return existingClient;
-            }
-
-            var handler = new HttpClientHandler();
-            if (!string.IsNullOrWhiteSpace(config.ProxyUrl)
-                && Uri.TryCreate(
-                    config.ProxyUrl,
-                    UriKind.Absolute,
-                    out var proxyUri)
-                && (proxyUri.Scheme == Uri.UriSchemeHttp
-                    || proxyUri.Scheme == Uri.UriSchemeHttps))
-            {
-                var proxy = new WebProxy(proxyUri);
-                if (!string.IsNullOrWhiteSpace(config.ProxyUsername))
-                {
-                    proxy.Credentials = new NetworkCredential(
-                        config.ProxyUsername,
-                        config.ProxyPassword);
-                }
-
-                handler.Proxy = proxy;
-                handler.UseProxy = true;
-            }
-
-            var client = new HttpClient(handler, disposeHandler: true)
-            {
-                Timeout = TimeSpan.FromSeconds(30)
-            };
-            _httpClients.Add(key, client);
-            return client;
-        }
+        // Shared CompanionHttpClientFactory manages pooled HttpClient lifetime.
     }
 
     private static int ParseTmdbId(string? value)

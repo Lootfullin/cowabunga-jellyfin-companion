@@ -1,13 +1,9 @@
-using System;
-using System.Collections.Generic;
 using System.Globalization;
 using System.Net;
 using System.Net.Http;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
-using System.Threading;
-using System.Threading.Tasks;
 using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Providers;
@@ -19,22 +15,27 @@ namespace RussianMetadata;
 
 public partial class RussianEpisodeProvider : IRemoteMetadataProvider<Episode, EpisodeInfo>, ICustomMetadataProvider<Episode>
 {
+    private const string TmdbApiBase = "https://api.themoviedb.org/3";
+    private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(5);
+
+    private readonly CompanionHttpClientFactory _httpClients;
     private readonly ILogger<RussianEpisodeProvider> _logger;
     private CompanionPlugin CurrentPlugin => CompanionPlugin.Instance!;
 
-    private const string TmdbApiBase = "https://api.themoviedb.org/3";
-
-    [GeneratedRegex(@"\b(tt\d{7,8})\b")]
+    [GeneratedRegex(@"\b(tt\d{7,})\b")]
     private static partial Regex ImdbIdRegex();
 
     [GeneratedRegex(@"[Ss](\d+)[.\s_-]*[Ee](\d+)")]
     private static partial Regex SeasonEpisodeRegex();
 
-    [GeneratedRegex(@"(?:^|\D)(\d+)[xX](\d+)(?:\D|$)")]
+    [GeneratedRegex(@"(?<!\d)(\d{1,2})[xX](\d{1,3})(?!\d)")]
     private static partial Regex SeasonEpisodeAltRegex();
 
-    public RussianEpisodeProvider(ILogger<RussianEpisodeProvider> logger)
+    public RussianEpisodeProvider(
+        CompanionHttpClientFactory httpClients,
+        ILogger<RussianEpisodeProvider> logger)
     {
+        _httpClients = httpClients;
         _logger = logger;
     }
 
@@ -58,7 +59,7 @@ public partial class RussianEpisodeProvider : IRemoteMetadataProvider<Episode, E
 
     public async Task<ItemUpdateType> FetchAsync(Episode item, MetadataRefreshOptions options, CancellationToken cancellationToken)
     {
-        if (!LibraryPolicy.Allows(CompanionModule.Metadata, item)) return ItemUpdateType.None;
+        if (!LibraryPolicy.Allows(CompanionModule.Metadata, item) || item.IsLocked) return ItemUpdateType.None;
 
         _logger.LogInformation(
             "RussianMetadata (Episode): FetchAsync — '{Name}' (Series={SeriesId})",
@@ -83,6 +84,7 @@ public partial class RussianEpisodeProvider : IRemoteMetadataProvider<Episode, E
                     item.Name, item.Path);
                 return ItemUpdateType.None;
             }
+
             _logger.LogInformation(
                 "RussianMetadata (Episode): Parsed S{Season}E{Episode} from path",
                 seasonNumber, episodeNumber);
@@ -128,7 +130,7 @@ public partial class RussianEpisodeProvider : IRemoteMetadataProvider<Episode, E
             config,
             tmdbApiKey,
             item,
-            cancellationToken);
+            cancellationToken).ConfigureAwait(false);
 
         if (success)
         {
@@ -142,7 +144,7 @@ public partial class RussianEpisodeProvider : IRemoteMetadataProvider<Episode, E
         return ItemUpdateType.None;
     }
 
-    private static bool TryParseSeasonEpisode(string? path, out int season, out int episode)
+    internal static bool TryParseSeasonEpisode(string? path, out int season, out int episode)
     {
         season = 0;
         episode = 0;
@@ -150,22 +152,24 @@ public partial class RussianEpisodeProvider : IRemoteMetadataProvider<Episode, E
 
         // Try S01E01 / S01.E01 / S01 E01 / S01-E01
         var match = SeasonEpisodeRegex().Match(path);
-        if (match.Success)
+        if (match.Success
+            && int.TryParse(match.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out season)
+            && int.TryParse(match.Groups[2].Value, NumberStyles.None, CultureInfo.InvariantCulture, out episode))
         {
-            season = int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture);
-            episode = int.Parse(match.Groups[2].Value, CultureInfo.InvariantCulture);
             return true;
         }
 
-        // Try 1x01 format
+        // Try 1x01 format (1-2 digit season, 1-3 digit episode; ignores 1920x1080 etc.)
         var altMatch = SeasonEpisodeAltRegex().Match(path);
-        if (altMatch.Success)
+        if (altMatch.Success
+            && int.TryParse(altMatch.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out season)
+            && int.TryParse(altMatch.Groups[2].Value, NumberStyles.None, CultureInfo.InvariantCulture, out episode))
         {
-            season = int.Parse(altMatch.Groups[1].Value, CultureInfo.InvariantCulture);
-            episode = int.Parse(altMatch.Groups[2].Value, CultureInfo.InvariantCulture);
             return true;
         }
 
+        season = 0;
+        episode = 0;
         return false;
     }
 
@@ -184,17 +188,17 @@ public partial class RussianEpisodeProvider : IRemoteMetadataProvider<Episode, E
 
         try
         {
-            var handler = CreateProxyHandler(config);
-            using var httpClient = new HttpClient(handler, disposeHandler: true);
-            httpClient.DefaultRequestHeaders.TryAddWithoutValidation("Accept", "application/json");
-            httpClient.Timeout = TimeSpan.FromSeconds(5);
-
-            var detailsUrl = $"{TmdbApiBase}/tv/{seriesTmdbId}/season/{seasonNumber}/episode/{episodeNumber}?api_key={Uri.EscapeDataString(tmdbApiKey)}&language=ru-RU";
+            var detailsUrl = $"{TmdbApiBase}/tv/{Uri.EscapeDataString(seriesTmdbId)}/season/{seasonNumber}/episode/{episodeNumber}?api_key={Uri.EscapeDataString(tmdbApiKey)}&language=ru-RU";
             _logger.LogInformation(
                 "RussianMetadata (Episode): TMDB URL (without key): {Url}",
-                detailsUrl.Replace(tmdbApiKey, "***"));
+                CompanionHttpClientFactory.MaskApiKey(detailsUrl));
 
-            using var response = await httpClient.GetAsync(detailsUrl, cancellationToken);
+            using var response = await _httpClients.SendTmdbGetAsync(
+                config,
+                detailsUrl,
+                RequestTimeout,
+                _logger,
+                cancellationToken).ConfigureAwait(false);
             _logger.LogInformation(
                 "RussianMetadata (Episode): TMDB response status: {Status}",
                 (int)response.StatusCode);
@@ -207,7 +211,7 @@ public partial class RussianEpisodeProvider : IRemoteMetadataProvider<Episode, E
                 return false;
             }
 
-            var json = await response.Content.ReadAsStringAsync(cancellationToken);
+            var json = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
             var details = JsonSerializer.Deserialize<TmdbEpisodeDetails>(json, JsonOptions.Default);
 
             _logger.LogInformation(
@@ -218,17 +222,25 @@ public partial class RussianEpisodeProvider : IRemoteMetadataProvider<Episode, E
 
             bool changed = false;
 
-            if (!string.IsNullOrEmpty(details.Name) && config.EnableRussianTitles)
+            var russianName = MovieTextLocalization.RussianOrNull(details.Name);
+            if (config.EnableRussianTitles
+                && !item.LockedFields.Contains(MetadataField.Name)
+                && !string.IsNullOrWhiteSpace(russianName)
+                && !string.Equals(item.Name, russianName, StringComparison.Ordinal))
             {
-                item.Name = details.Name;
-                _logger.LogInformation("RussianMetadata (Episode): TMDB — set name: {Name}", details.Name);
+                item.Name = russianName;
+                _logger.LogInformation("RussianMetadata (Episode): TMDB — set name: {Name}", russianName);
                 changed = true;
             }
 
-            if (!string.IsNullOrEmpty(details.Overview) && config.EnableRussianOverviews)
+            var russianOverview = MovieTextLocalization.RussianOrNull(details.Overview);
+            if (config.EnableRussianOverviews
+                && !item.LockedFields.Contains(MetadataField.Overview)
+                && !string.IsNullOrWhiteSpace(russianOverview)
+                && !string.Equals(item.Overview, russianOverview, StringComparison.Ordinal))
             {
-                item.Overview = details.Overview;
-                _logger.LogInformation("RussianMetadata (Episode): TMDB — set overview ({Len} chars)", details.Overview.Length);
+                item.Overview = russianOverview;
+                _logger.LogInformation("RussianMetadata (Episode): TMDB — set overview ({Len} chars)", russianOverview.Length);
                 changed = true;
             }
 
@@ -244,29 +256,6 @@ public partial class RussianEpisodeProvider : IRemoteMetadataProvider<Episode, E
         }
     }
 
-    private HttpClientHandler CreateProxyHandler(Configuration.PluginConfiguration config)
-    {
-        var handler = new HttpClientHandler();
-
-        if (!string.IsNullOrEmpty(config.ProxyUrl))
-        {
-            var uri = new UriBuilder(config.ProxyUrl);
-            if (uri.Scheme == "http" || uri.Scheme == "https")
-            {
-                var webProxy = new WebProxy(config.ProxyUrl);
-                if (!string.IsNullOrEmpty(config.ProxyUsername))
-                {
-                    webProxy.Credentials = new NetworkCredential(config.ProxyUsername, config.ProxyPassword);
-                }
-                handler.Proxy = webProxy;
-                handler.UseProxy = true;
-                _logger.LogInformation("RussianMetadata (Episode): Using proxy {Proxy}", config.ProxyUrl);
-            }
-        }
-
-        return handler;
-    }
-
     // ───── Search ─────
 
     public Task<IEnumerable<RemoteSearchResult>> GetSearchResults(EpisodeInfo searchInfo, CancellationToken cancellationToken)
@@ -280,7 +269,7 @@ public partial class RussianEpisodeProvider : IRemoteMetadataProvider<Episode, E
 
     public Task<HttpResponseMessage> GetImageResponse(string url, CancellationToken cancellationToken)
     {
-        return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.NotFound));
+        return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
     }
 }
 
@@ -295,20 +284,4 @@ internal class TmdbEpisodeDetails
     public int EpisodeNumber { get; set; }
     [JsonPropertyName("still_path")]
     public string? StillPath { get; set; }
-}
-
-internal class EpisodeTmdbSearchResponse
-{
-    public List<EpisodeTmdbSearchItem>? Results { get; set; }
-}
-
-internal class EpisodeTmdbSearchItem
-{
-    public int Id { get; set; }
-    public string? Name { get; set; }
-    [JsonPropertyName("original_name")]
-    public string? OriginalName { get; set; }
-    public string? Overview { get; set; }
-    [JsonPropertyName("first_air_date")]
-    public string? FirstAirDate { get; set; }
 }

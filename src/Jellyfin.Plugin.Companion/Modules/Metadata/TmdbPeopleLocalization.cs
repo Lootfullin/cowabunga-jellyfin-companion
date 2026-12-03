@@ -1,7 +1,7 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Net;
 using System.Text.Json;
-using System.Collections.Concurrent;
 using Jellyfin.Data.Enums;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Providers;
@@ -16,9 +16,12 @@ internal static class TmdbPeopleLocalization
         "https://query.wikidata.org/sparql";
     private const int LookupChunkSize = 25;
     private const int MaxLookupAttempts = 3;
-    private static readonly TimeSpan MissingLabelLifetime =
-        TimeSpan.FromMinutes(15);
-    private static readonly ConcurrentDictionary<int, string>
+    internal const int MaxRussianNameCacheEntries = 50_000;
+    internal const int MaxMissingNameCacheEntries = 50_000;
+    internal static readonly TimeSpan MaxRetryAfterDelay = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan LookupTimeout = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan MissingLabelLifetime = TimeSpan.FromMinutes(15);
+    private static readonly ConcurrentDictionary<int, (string Name, DateTimeOffset CachedUtc)>
         RussianNameCache = new();
     private static readonly ConcurrentDictionary<int, DateTimeOffset>
         MissingNameCache = new();
@@ -27,7 +30,7 @@ internal static class TmdbPeopleLocalization
     public static async Task AddLocalizedPeople<TItem>(
         TmdbCredits credits,
         MetadataResult<TItem> result,
-        IHttpClientFactory httpClientFactory,
+        CompanionHttpClientFactory httpClients,
         ILogger logger,
         CancellationToken cancellationToken)
         where TItem : BaseItem
@@ -51,9 +54,9 @@ internal static class TmdbPeopleLocalization
             .ToArray();
         var russianNames = await FetchRussianLabels(
             ids,
-            httpClientFactory,
+            httpClients,
             logger,
-            cancellationToken);
+            cancellationToken).ConfigureAwait(false);
 
         foreach (var person in CreateLocalizedPeople(
             new TmdbCredits
@@ -126,7 +129,7 @@ internal static class TmdbPeopleLocalization
 
     private static async Task<Dictionary<int, string>> FetchRussianLabels(
         IReadOnlyCollection<int> ids,
-        IHttpClientFactory httpClientFactory,
+        CompanionHttpClientFactory httpClients,
         ILogger logger,
         CancellationToken cancellationToken)
     {
@@ -141,7 +144,7 @@ internal static class TmdbPeopleLocalization
             return CachedRussianNames(ids);
         }
 
-        await LookupGate.WaitAsync(cancellationToken);
+        await LookupGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             pendingIds = PendingIds(ids);
@@ -150,16 +153,7 @@ internal static class TmdbPeopleLocalization
                 return CachedRussianNames(ids);
             }
 
-            using var httpClient = httpClientFactory.CreateClient(
-                "RussianMetadata");
-            httpClient.DefaultRequestHeaders.TryAddWithoutValidation(
-                "Accept",
-                "application/json");
-            httpClient.DefaultRequestHeaders.TryAddWithoutValidation(
-                "User-Agent",
-                "ChooseYourMeta/1.4.1");
-            httpClient.Timeout = TimeSpan.FromSeconds(30);
-
+            var httpClient = httpClients.GetDirectClient();
             var localizedCount = 0;
             foreach (var chunk in pendingIds.Chunk(LookupChunkSize))
             {
@@ -167,23 +161,24 @@ internal static class TmdbPeopleLocalization
                     chunk,
                     httpClient,
                     logger,
-                    cancellationToken);
+                    cancellationToken).ConfigureAwait(false);
                 if (fetched is null)
                 {
                     continue;
                 }
 
+                var now = DateTimeOffset.UtcNow;
+                TrimRussianNameCache();
                 foreach (var pair in fetched)
                 {
-                    RussianNameCache[pair.Key] = pair.Value;
+                    RussianNameCache[pair.Key] = (pair.Value, now);
                     MissingNameCache.TryRemove(pair.Key, out _);
                     localizedCount++;
                 }
 
-                var missingUntil =
-                    DateTimeOffset.UtcNow + MissingLabelLifetime;
-                foreach (var id in chunk.Where(
-                    id => !fetched.ContainsKey(id)))
+                TrimMissingNameCache(now);
+                var missingUntil = now + MissingLabelLifetime;
+                foreach (var id in chunk.Where(id => !fetched.ContainsKey(id)))
                 {
                     MissingNameCache[id] = missingUntil;
                 }
@@ -233,13 +228,19 @@ SELECT ?externalId ?ruLabel WHERE {{
 
         for (var attempt = 1; attempt <= MaxLookupAttempts; attempt++)
         {
-            using var response = await httpClient.GetAsync(
-                url,
-                cancellationToken);
+            using var request = new HttpRequestMessage(HttpMethod.Get, url);
+            request.Headers.TryAddWithoutValidation("Accept", "application/json");
+            request.Headers.TryAddWithoutValidation("User-Agent", "ChooseYourMeta/1.4.1");
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeoutCts.CancelAfter(LookupTimeout);
+
+            using var response = await httpClient.SendAsync(
+                request,
+                timeoutCts.Token).ConfigureAwait(false);
             if (response.IsSuccessStatusCode)
             {
                 var json = await response.Content.ReadAsStringAsync(
-                    cancellationToken);
+                    timeoutCts.Token).ConfigureAwait(false);
                 var data = JsonSerializer.Deserialize<SparqlResult>(
                     json,
                     JsonOptions.Default);
@@ -271,19 +272,25 @@ SELECT ?externalId ?ruLabel WHERE {{
                 return null;
             }
 
-            var delay = response.Headers.RetryAfter?.Delta
-                ?? TimeSpan.FromSeconds(Math.Pow(2, attempt - 1));
+            var delay = GetRetryDelay(response, attempt);
             logger.LogWarning(
                 "ChooseYourMeta: Russian person lookup returned HTTP {StatusCode}; retry {Attempt}/{MaxAttempts} in {DelayMs} ms",
                 (int)response.StatusCode,
                 attempt + 1,
                 MaxLookupAttempts,
                 delay.TotalMilliseconds);
-            await Task.Delay(delay, cancellationToken);
+            await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
         }
 
         return null;
     }
+
+    internal static TimeSpan GetRetryDelay(HttpResponseMessage response, int attempt) =>
+        CompanionHttpClientFactory.ComputeRetryDelay(
+            response,
+            attempt,
+            TimeSpan.FromSeconds(1),
+            MaxRetryAfterDelay);
 
     internal static bool ShouldRetry(HttpStatusCode statusCode)
     {
@@ -291,6 +298,52 @@ SELECT ?externalId ?ruLabel WHERE {{
             or HttpStatusCode.BadGateway
             or HttpStatusCode.ServiceUnavailable
             or HttpStatusCode.GatewayTimeout;
+    }
+
+    private static void TrimRussianNameCache()
+    {
+        if (RussianNameCache.Count < MaxRussianNameCacheEntries)
+        {
+            return;
+        }
+
+        var toRemove = RussianNameCache
+            .OrderBy(pair => pair.Value.CachedUtc)
+            .Take(Math.Max(1, RussianNameCache.Count / 4))
+            .Select(pair => pair.Key)
+            .ToArray();
+        foreach (var key in toRemove)
+        {
+            RussianNameCache.TryRemove(key, out _);
+        }
+    }
+
+    private static void TrimMissingNameCache(DateTimeOffset now)
+    {
+        if (MissingNameCache.Count < MaxMissingNameCacheEntries)
+        {
+            return;
+        }
+
+        foreach (var pair in MissingNameCache.Where(entry => entry.Value <= now).ToArray())
+        {
+            MissingNameCache.TryRemove(pair.Key, out _);
+        }
+
+        if (MissingNameCache.Count < MaxMissingNameCacheEntries)
+        {
+            return;
+        }
+
+        var toRemove = MissingNameCache
+            .OrderBy(pair => pair.Value)
+            .Take(Math.Max(1, MissingNameCache.Count / 4))
+            .Select(pair => pair.Key)
+            .ToArray();
+        foreach (var key in toRemove)
+        {
+            MissingNameCache.TryRemove(key, out _);
+        }
     }
 
     private static int[] PendingIds(IEnumerable<int> ids)
@@ -322,12 +375,17 @@ SELECT ?externalId ?ruLabel WHERE {{
     private static Dictionary<int, string> CachedRussianNames(
         IEnumerable<int> ids)
     {
-        return ids
-            .Distinct()
-            .Where(id =>
-                RussianNameCache.TryGetValue(id, out var value)
-                && !string.IsNullOrWhiteSpace(value))
-            .ToDictionary(id => id, id => RussianNameCache[id]);
+        var result = new Dictionary<int, string>();
+        foreach (var id in ids.Distinct())
+        {
+            if (RussianNameCache.TryGetValue(id, out var entry)
+                && !string.IsNullOrWhiteSpace(entry.Name))
+            {
+                result[id] = entry.Name;
+            }
+        }
+
+        return result;
     }
 
     private static string? BuildProfileUrl(string? profilePath)

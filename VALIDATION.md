@@ -1,3 +1,7 @@
+# Проверка 1.0.20
+
+371 тест Companion и JavaScript всех четырёх страниц настроек прошли. Проверены отказоустойчивость цикла `ArtworkCoordinator`, разделение ошибок скачивания и доступности индекса в `ArtworkIndex`, чтение `artwork_type`, сохранение `ё` и лимит `128` для `collection_key`, потоковый лимит и очистка мёртвых записей в `ArtworkMediaWriter`, регистровые дубликаты в `ReconcilePeopleTask`, экранирование SPARQL / fallback `/find/{imdbId}` / `IsLocked` / `ItemUpdateType.None` в `RussianSeriesProvider`, игнорирование `1920x1080` в `RussianEpisodeProvider`, приоритет `EnglishFirst` в `RussianMovieImageProvider` и таймауты `OuterFolderMatcher`. Рабочий сервер Jellyfin в этой проверке не использовался.
+
 # Проверка 1.0.19
 
 345 тестов прошли. Проверены тайм-аут, ошибка соединения и некорректный JSON при сверке IMDb, продолжение русской локализации по известному TMDb ID и передача отмены обновления в Jellyfin.

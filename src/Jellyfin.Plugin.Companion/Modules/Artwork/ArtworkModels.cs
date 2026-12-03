@@ -63,6 +63,9 @@ internal sealed class ArtworkManifestFile
 
     [JsonPropertyName("collection_part_tmdb_ids")]
     public List<int> CollectionPartTmdbIds { get; set; } = [];
+
+    [JsonPropertyName("artwork_type")]
+    public string? ArtworkType { get; set; }
 }
 
 internal sealed class ArtworkPreview
@@ -141,27 +144,3 @@ internal sealed class ManagedMediaFile
 
     public string Sha256 { get; set; } = string.Empty;
 }
-
-internal sealed class CollectionArtworkRetryState
-{
-    public int SchemaVersion { get; set; }
-
-    public Dictionary<Guid, CollectionArtworkRetryEntry> Entries { get; set; } = [];
-}
-
-internal sealed class CollectionArtworkRetryEntry
-{
-    public string Fingerprint { get; set; } = string.Empty;
-
-    public int Attempts { get; set; }
-
-    public DateTime NextAttemptUtc { get; set; }
-
-    public string PosterFileSignature { get; set; } = string.Empty;
-
-    public string LogoFileSignature { get; set; } = string.Empty;
-}
-
-internal sealed record ArtworkRefreshRequest(
-    Guid ItemId,
-    IReadOnlyCollection<MediaBrowser.Model.Entities.ImageType> ImageTypes);

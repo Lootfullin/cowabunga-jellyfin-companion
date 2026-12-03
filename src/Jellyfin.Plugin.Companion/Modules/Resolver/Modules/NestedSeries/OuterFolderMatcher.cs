@@ -1,14 +1,21 @@
 using System.Text.RegularExpressions;
 using Jellyfin.Plugin.Companion.Configuration;
 using Jellyfin.Plugin.SmartResolver.Core;
+using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.SmartResolver.Modules.NestedSeries;
 
 public sealed partial class OuterFolderMatcher
 {
     private readonly object _sync = new();
+    private readonly ILogger<OuterFolderMatcher>? _logger;
     private string? _cachedPattern;
     private Regex? _cachedRegex;
+
+    public OuterFolderMatcher(ILogger<OuterFolderMatcher>? logger = null)
+    {
+        _logger = logger;
+    }
 
     public OuterFolderMatchResult Match(
         string outerName,
@@ -32,9 +39,20 @@ public sealed partial class OuterFolderMatcher
                     return OuterFolderMatchResult.Rejected(ResolverReasonCode.InvalidCustomRegex);
                 }
 
-                return regex.IsMatch(outerName)
-                    ? OuterFolderMatchResult.Accepted
-                    : OuterFolderMatchResult.Rejected(ResolverReasonCode.OuterNameRejected);
+                try
+                {
+                    return regex.IsMatch(outerName)
+                        ? OuterFolderMatchResult.Accepted
+                        : OuterFolderMatchResult.Rejected(ResolverReasonCode.OuterNameRejected);
+                }
+                catch (RegexMatchTimeoutException ex)
+                {
+                    _logger?.LogWarning(
+                        ex,
+                        "Jellyfin Smart Resolver custom regex timed out while matching folder '{OuterName}'",
+                        outerName);
+                    return OuterFolderMatchResult.Rejected(ResolverReasonCode.OuterNameRejected);
+                }
 
             default:
                 return OuterFolderMatchResult.Rejected(ResolverReasonCode.OuterNameRejected);

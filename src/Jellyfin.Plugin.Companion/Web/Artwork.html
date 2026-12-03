@@ -168,7 +168,11 @@
             }
 
             function fill() {
-                ApiClient.getPluginConfiguration(pluginId).then(load);
+                ApiClient.getPluginConfiguration(pluginId).then(load).catch(function () {
+                    page.querySelector('#IndexError').textContent =
+                        'Не удалось загрузить настройки Custom Artwork.';
+                    Dashboard.hideLoadingMsg();
+                });
             }
 
             function startRefresh() {
@@ -181,8 +185,10 @@
                         return entry.Key === 'CustomArtworkRefreshIndex';
                     })[0];
                     if (task && task.State === 'Idle') {
-                        ApiClient.startScheduledTask(task.Id);
+                        return ApiClient.startScheduledTask(task.Id);
                     }
+                }).catch(function () {
+                    // Ignore manual refresh trigger failure; scheduled task remains active.
                 });
             }
 
@@ -206,10 +212,14 @@
                         page.querySelector('#OverwriteExistingMediaFiles').checked;
                     config.LastError = '';
 
-                    ApiClient.updatePluginConfiguration(pluginId, config).then(function (result) {
+                    return ApiClient.updatePluginConfiguration(pluginId, config).then(function (result) {
                         Dashboard.processPluginConfigurationUpdateResult(result);
                         startRefresh();
                     });
+                }).catch(function () {
+                    page.querySelector('#IndexError').textContent =
+                        'Не удалось сохранить настройки Custom Artwork.';
+                    Dashboard.hideLoadingMsg();
                 });
                 return false;
             });

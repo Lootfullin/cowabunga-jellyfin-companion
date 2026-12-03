@@ -1,9 +1,14 @@
 """Package an already tested Release build without modifying a Jellyfin server."""
 from pathlib import Path
-import argparse, datetime, hashlib, json, zipfile
+import argparse, datetime, hashlib, json, xml.etree.ElementTree as ET, zipfile
 
 root = Path(__file__).resolve().parent.parent
-version = '1.0.19'
+csproj = root / 'src/Jellyfin.Plugin.Companion/Jellyfin.Plugin.Companion.csproj'
+version_node = ET.parse(csproj).find('.//Version')
+if version_node is None or not (version_node.text or '').strip():
+    raise SystemExit(f'Could not read <Version> from {csproj}.')
+version = version_node.text.strip()
+
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--dll', type=Path, default=root / 'src/Jellyfin.Plugin.Companion/bin/Release/net10.0/Jellyfin.Plugin.Companion.dll')
 parser.add_argument('--output', type=Path, default=root / 'artifacts')
@@ -14,7 +19,7 @@ if not dll.is_file():
 output = args.output
 output.mkdir(parents=True, exist_ok=True)
 archive = output / f'Cowabunga.Jellyfin.Companion_{version}_jellyfin-12.0.zip'
-metadata = dict(category='General', changelog='Continue automatic movie metadata lookup when the optional IMDb cross-check fails.',
+metadata = dict(category='General', changelog='Harden artwork queue/index concurrency, pool HTTP clients, align artwork index contract with Artwork Sync, fix people/series sync noise and movie EnglishFirst image priority.',
     description='Media recognition, localized metadata and Cowabunga artwork with per-library controls.',
     guid='0a281de0-d3c8-43ef-bf2d-5fac17fbb8c6', name='Cowabunga Jellyfin Companion',
     overview='Smart Resolver, Choose your Meta and Custom Artwork in one plugin.', owner='Lootfullin',

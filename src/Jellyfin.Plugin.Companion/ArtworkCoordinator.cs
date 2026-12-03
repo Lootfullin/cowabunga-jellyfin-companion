@@ -35,8 +35,10 @@ public sealed class ArtworkCoordinator(
     private long _configurationVersion;
     private ArtworkWorkerStatus _workerStatus = new();
     internal ArtworkWorkerStatus WorkerStatus => Volatile.Read(ref _workerStatus);
-    private readonly Dictionary<string, HashSet<string>> _candidates = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, string> _expectedHashes = new(StringComparer.Ordinal);
+    private const int MaxCandidateEntries = 100_000;
+    private static readonly TimeSpan CandidateEntryTtl = TimeSpan.FromHours(1);
+    private readonly Dictionary<string, (HashSet<string> Items, DateTimeOffset AddedUtc)> _candidates = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (string Hash, DateTimeOffset AddedUtc)> _expectedHashes = new(StringComparer.Ordinal);
     private string StatePath => Path.Combine(CompanionPlugin.Instance!.DataFolderPath, "companion-artwork.v1.json");
     public int PendingCount { get { lock (_sync) { Load(); return _state.Pending.Count; } } }
 
@@ -60,18 +62,75 @@ public sealed class ArtworkCoordinator(
 
     internal void RegisterCandidates(BaseItem item, IEnumerable<RemoteImageInfo> candidates)
     {
+        var now = DateTimeOffset.UtcNow;
         lock (_sync)
         {
-            if (_candidates.Count > 100_000) { _candidates.Clear(); _expectedHashes.Clear(); }
+            if (_candidates.Count >= MaxCandidateEntries)
+            {
+                PruneStaleEntries(_candidates, now, static entry => entry.AddedUtc);
+            }
+
             foreach (var image in candidates)
             {
-                if (!_candidates.TryGetValue(image.Url, out var items)) _candidates[image.Url] = items = [];
-                items.Add($"{item.Id:N}/{image.Type}");
+                if (!_candidates.TryGetValue(image.Url, out var entry))
+                {
+                    entry = ([], now);
+                    _candidates[image.Url] = entry;
+                }
+                else
+                {
+                    _candidates[image.Url] = (entry.Items, now);
+                }
+
+                entry.Items.Add($"{item.Id:N}/{image.Type}");
             }
         }
     }
 
-    internal void RegisterHash(string url, string hash) { lock (_sync) _expectedHashes[url] = hash; }
+    internal void RegisterHash(string url, string hash)
+    {
+        var now = DateTimeOffset.UtcNow;
+        lock (_sync)
+        {
+            if (_expectedHashes.Count >= MaxCandidateEntries)
+            {
+                PruneStaleEntries(_expectedHashes, now, static entry => entry.AddedUtc);
+            }
+
+            _expectedHashes[url] = (hash, now);
+        }
+    }
+
+    private static void PruneStaleEntries<TValue>(
+        Dictionary<string, TValue> dictionary,
+        DateTimeOffset now,
+        Func<TValue, DateTimeOffset> timestamp)
+    {
+        var cutoff = now - CandidateEntryTtl;
+        var expired = dictionary
+            .Where(pair => timestamp(pair.Value) < cutoff)
+            .Select(pair => pair.Key)
+            .ToArray();
+        foreach (var key in expired)
+        {
+            dictionary.Remove(key);
+        }
+
+        if (dictionary.Count < MaxCandidateEntries)
+        {
+            return;
+        }
+
+        var toRemove = dictionary
+            .OrderBy(pair => timestamp(pair.Value))
+            .Take(Math.Max(1, dictionary.Count / 4))
+            .Select(pair => pair.Key)
+            .ToArray();
+        foreach (var key in toRemove)
+        {
+            dictionary.Remove(key);
+        }
+    }
 
     internal void ImportLegacyOwnership(string path)
     {
@@ -112,11 +171,13 @@ public sealed class ArtworkCoordinator(
             lock (_sync)
             {
                 Load();
-                if (_expectedHashes.TryGetValue(url, out var expectedHash) && !hash.Equals(expectedHash, StringComparison.OrdinalIgnoreCase))
+                if (_expectedHashes.TryGetValue(url, out var expectedEntry)
+                    && !hash.Equals(expectedEntry.Hash, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException("Custom artwork hash mismatch.");
-                if (_candidates.TryGetValue(url, out var items))
+                _expectedHashes.Remove(url);
+                if (_candidates.TryGetValue(url, out var entry))
                 {
-                    foreach (var key in items) _state.Expected[key] = new ManagedArtwork { Sha256 = hash, Source = source };
+                    foreach (var key in entry.Items) _state.Expected[key] = new ManagedArtwork { Sha256 = hash, Source = source };
                     _candidates.Remove(url);
                     Save();
                 }
@@ -205,9 +266,38 @@ public sealed class ArtworkCoordinator(
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        var consecutiveErrors = 0;
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(2));
         while (await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false))
+        {
+            if (await RunIterationAsync(stoppingToken).ConfigureAwait(false))
+            {
+                consecutiveErrors = 0;
+                continue;
+            }
+
+            consecutiveErrors++;
+            var backoffSeconds = Math.Min(60, Math.Pow(2, Math.Min(6, consecutiveErrors - 1)));
+            await Task.Delay(TimeSpan.FromSeconds(backoffSeconds), stoppingToken).ConfigureAwait(false);
+        }
+    }
+
+    internal async Task<bool> RunIterationAsync(CancellationToken stoppingToken)
+    {
+        try
+        {
             await ProcessBatchAsync(stoppingToken).ConfigureAwait(false);
+            return true;
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception error)
+        {
+            logger.LogWarning(error, "Companion artwork coordinator iteration failed; will retry after backoff");
+            return false;
+        }
     }
 
     internal async Task ProcessBatchAsync(CancellationToken stoppingToken)
@@ -377,8 +467,13 @@ public sealed class ArtworkCoordinator(
             Remember(key, savedHash, provider.Name);
             return true;
         }
-        // Keep existing artwork when no source can currently supply a replacement.
-        return false;
+        // Keep existing artwork when no cloud or fallback source can supply a replacement,
+        // and close the pending request instead of retrying indefinitely.
+        logger.LogInformation(
+            "Companion: no cloud or fallback artwork available for {ItemId}/{Type}; keeping existing image",
+            item.Id,
+            type);
+        return true;
     }
 
     internal static bool MayReplace(string? currentHash, string? managedHash, bool overwrite) =>
@@ -436,7 +531,17 @@ public sealed class ArtworkCoordinator(
             await libraryManager.UpdateItemAsync(item, item.GetParent(), ItemUpdateType.ImageUpdate, cancellationToken).ConfigureAwait(false);
             return true;
         }
-        finally { if (File.Exists(temporary)) File.Delete(temporary); }
+        finally
+        {
+            try
+            {
+                if (File.Exists(temporary)) File.Delete(temporary);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                logger.LogWarning(error, "Companion: could not remove temporary artwork file {Path}", temporary);
+            }
+        }
     }
 
     private async Task<bool> EnsureImageReferencePersistedAsync(BaseItem item, ImageType type, string path, CancellationToken cancellationToken)
@@ -484,10 +589,7 @@ public sealed class ArtworkCoordinator(
     }
     private void Save()
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(StatePath)!);
-        var temporary = StatePath + ".tmp";
-        File.WriteAllText(temporary, JsonSerializer.Serialize(_state));
-        File.Move(temporary, StatePath, true);
+        AtomicFileStore.WriteJson(StatePath, _state);
     }
 }
 

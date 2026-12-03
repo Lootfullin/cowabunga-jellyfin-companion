@@ -24,15 +24,18 @@ public sealed class ChooseYourMetaBoxSetProvider
       ICustomMetadataProvider<BoxSet>
 {
     private const string TmdbApiBase = "https://api.themoviedb.org/3";
-    private readonly IHttpClientFactory _httpClientFactory;
+    private const int MaxMovieCollectionCacheEntries = 10_000;
+    private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan MovieCollectionCacheTtl = TimeSpan.FromHours(6);
+    private readonly CompanionHttpClientFactory _httpClients;
     private readonly ILogger<ChooseYourMetaBoxSetProvider> _logger;
-    private readonly ConcurrentDictionary<int, int?> _movieCollectionIds = new();
+    private readonly ConcurrentDictionary<int, (int? CollectionId, DateTimeOffset ExpiresUtc)> _movieCollectionIds = new();
 
     public ChooseYourMetaBoxSetProvider(
-        IHttpClientFactory httpClientFactory,
+        CompanionHttpClientFactory httpClients,
         ILogger<ChooseYourMetaBoxSetProvider> logger)
     {
-        _httpClientFactory = httpClientFactory;
+        _httpClients = httpClients;
         _logger = logger;
     }
 
@@ -56,7 +59,6 @@ public sealed class ChooseYourMetaBoxSetProvider
 
         try
         {
-            using var httpClient = CreateHttpClient(Configuration);
             // Never identify a collection by taking the first title-search
             // result. TMDB contains unrelated collections with identical
             // names (for example two different "Blade Collection" entries).
@@ -67,8 +69,8 @@ public sealed class ChooseYourMetaBoxSetProvider
             var collection = await GetCollection(
                 tmdbId,
                 apiKey,
-                httpClient,
-                cancellationToken);
+                Configuration,
+                cancellationToken).ConfigureAwait(false);
             if (collection is null)
             {
                 return result;
@@ -130,12 +132,11 @@ public sealed class ChooseYourMetaBoxSetProvider
         var tmdbId = ParseTmdbId(item.GetProviderId(MetadataProvider.Tmdb));
         try
         {
-            using var httpClient = CreateHttpClient(config);
             var memberCollectionId = await ResolveCollectionIdFromMembers(
                 item,
                 apiKey,
-                httpClient,
-                cancellationToken);
+                config,
+                cancellationToken).ConfigureAwait(false);
             var changed = false;
             if (memberCollectionId is > 0 && memberCollectionId.Value != tmdbId)
             {
@@ -162,7 +163,7 @@ public sealed class ChooseYourMetaBoxSetProvider
             }
 
             ApplyRussianLanguagePreference(item);
-            var collection = await GetCollection(tmdbId, apiKey, httpClient, cancellationToken);
+            var collection = await GetCollection(tmdbId, apiKey, config, cancellationToken).ConfigureAwait(false);
             if (collection is null)
             {
                 return changed ? ItemUpdateType.MetadataEdit : ItemUpdateType.None;
@@ -219,21 +220,23 @@ public sealed class ChooseYourMetaBoxSetProvider
 
         try
         {
-            using var httpClient = CreateHttpClient(Configuration);
             var url = $"{TmdbApiBase}/search/collection"
                 + $"?api_key={Uri.EscapeDataString(apiKey)}"
                 + "&language=ru-RU"
                 + $"&query={Uri.EscapeDataString(searchInfo.Name)}";
-            using var response = await httpClient.GetAsync(
+            using var response = await _httpClients.SendTmdbGetAsync(
+                Configuration,
                 url,
-                cancellationToken);
+                RequestTimeout,
+                _logger,
+                cancellationToken).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
                 return [];
             }
 
             var json = await response.Content.ReadAsStringAsync(
-                cancellationToken);
+                cancellationToken).ConfigureAwait(false);
             var search = JsonSerializer.Deserialize<TmdbCollectionSearchResponse>(
                 json,
                 JsonOptions.Default);
@@ -272,15 +275,13 @@ public sealed class ChooseYourMetaBoxSetProvider
         string url,
         CancellationToken cancellationToken)
     {
-        return _httpClientFactory
-            .CreateClient("ChooseYourMeta")
-            .GetAsync(url, cancellationToken);
+        return _httpClients.GetDirectClient().GetAsync(url, cancellationToken);
     }
 
     private async Task<int?> ResolveCollectionIdFromMembers(
         BoxSet item,
         string apiKey,
-        HttpClient httpClient,
+        PluginConfiguration config,
         CancellationToken cancellationToken)
     {
         var movieIds = item.GetLinkedChildren()
@@ -300,8 +301,8 @@ public sealed class ChooseYourMetaBoxSetProvider
             collectionIds.Add(await GetMovieCollectionId(
                 movieId,
                 apiKey,
-                httpClient,
-                cancellationToken));
+                config,
+                cancellationToken).ConfigureAwait(false));
         }
 
         return ResolveMemberConsensus(collectionIds);
@@ -322,34 +323,74 @@ public sealed class ChooseYourMetaBoxSetProvider
     private async Task<int?> GetMovieCollectionId(
         int movieId,
         string apiKey,
-        HttpClient httpClient,
+        PluginConfiguration config,
         CancellationToken cancellationToken)
     {
+        var now = DateTimeOffset.UtcNow;
         if (_movieCollectionIds.TryGetValue(movieId, out var cached))
         {
-            return cached;
+            if (cached.ExpiresUtc > now)
+            {
+                return cached.CollectionId;
+            }
+
+            _movieCollectionIds.TryRemove(movieId, out _);
         }
 
         var url = $"{TmdbApiBase}/movie/{movieId.ToString(CultureInfo.InvariantCulture)}"
             + $"?api_key={Uri.EscapeDataString(apiKey)}"
             + "&language=en-US";
-        using var response = await httpClient.GetAsync(url, cancellationToken);
+        using var response = await _httpClients.SendTmdbGetAsync(
+            config,
+            url,
+            RequestTimeout,
+            _logger,
+            cancellationToken).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)
         {
             return null;
         }
 
-        var json = await response.Content.ReadAsStringAsync(cancellationToken);
+        var json = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
         var movie = JsonSerializer.Deserialize<BoxSetTmdbMovieDetails>(json, JsonOptions.Default);
         var collectionId = movie?.BelongsToCollection?.Id;
-        _movieCollectionIds[movieId] = collectionId;
+        TrimMovieCollectionCache(now);
+        _movieCollectionIds[movieId] = (collectionId, now + MovieCollectionCacheTtl);
         return collectionId;
     }
 
-    private static async Task<TmdbCollectionDetails?> GetCollection(
+    private void TrimMovieCollectionCache(DateTimeOffset now)
+    {
+        if (_movieCollectionIds.Count < MaxMovieCollectionCacheEntries)
+        {
+            return;
+        }
+
+        foreach (var pair in _movieCollectionIds.Where(entry => entry.Value.ExpiresUtc <= now).ToArray())
+        {
+            _movieCollectionIds.TryRemove(pair.Key, out _);
+        }
+
+        if (_movieCollectionIds.Count < MaxMovieCollectionCacheEntries)
+        {
+            return;
+        }
+
+        var toRemove = _movieCollectionIds
+            .OrderBy(pair => pair.Value.ExpiresUtc)
+            .Take(Math.Max(1, _movieCollectionIds.Count / 4))
+            .Select(pair => pair.Key)
+            .ToArray();
+        foreach (var key in toRemove)
+        {
+            _movieCollectionIds.TryRemove(key, out _);
+        }
+    }
+
+    private async Task<TmdbCollectionDetails?> GetCollection(
         int tmdbId,
         string apiKey,
-        HttpClient httpClient,
+        PluginConfiguration config,
         CancellationToken cancellationToken)
     {
         if (tmdbId <= 0)
@@ -360,13 +401,18 @@ public sealed class ChooseYourMetaBoxSetProvider
         var url = $"{TmdbApiBase}/collection/{tmdbId.ToString(CultureInfo.InvariantCulture)}"
             + $"?api_key={Uri.EscapeDataString(apiKey)}"
             + "&language=ru-RU";
-        using var response = await httpClient.GetAsync(url, cancellationToken);
+        using var response = await _httpClients.SendTmdbGetAsync(
+            config,
+            url,
+            RequestTimeout,
+            _logger,
+            cancellationToken).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)
         {
             return null;
         }
 
-        var json = await response.Content.ReadAsStringAsync(cancellationToken);
+        var json = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
         return JsonSerializer.Deserialize<TmdbCollectionDetails>(
             json,
             JsonOptions.Default);
@@ -387,32 +433,6 @@ public sealed class ChooseYourMetaBoxSetProvider
     {
         item.PreferredMetadataLanguage = "ru";
         item.PreferredMetadataCountryCode = "RU";
-    }
-
-    private static HttpClient CreateHttpClient(PluginConfiguration config)
-    {
-        var handler = new HttpClientHandler();
-        if (!string.IsNullOrWhiteSpace(config.ProxyUrl)
-            && Uri.TryCreate(config.ProxyUrl, UriKind.Absolute, out var proxyUri)
-            && (proxyUri.Scheme == Uri.UriSchemeHttp
-                || proxyUri.Scheme == Uri.UriSchemeHttps))
-        {
-            var proxy = new WebProxy(proxyUri);
-            if (!string.IsNullOrWhiteSpace(config.ProxyUsername))
-            {
-                proxy.Credentials = new NetworkCredential(
-                    config.ProxyUsername,
-                    config.ProxyPassword);
-            }
-
-            handler.Proxy = proxy;
-            handler.UseProxy = true;
-        }
-
-        return new HttpClient(handler, disposeHandler: true)
-        {
-            Timeout = TimeSpan.FromSeconds(30)
-        };
     }
 }
 

@@ -13,6 +13,8 @@ namespace Jellyfin.Plugin.CustomArtwork;
 
 public sealed class ArtworkMediaWriter
 {
+    internal const long MaxArtworkBytes = 100 * 1024 * 1024;
+
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNameCaseInsensitive = true,
@@ -86,6 +88,7 @@ public sealed class ArtworkMediaWriter
                     state);
             }
 
+            var purgedDeadEntries = PurgeDeletedItemEntries(state);
             foreach (var removed in state.Files.Values
                          .Where(file => !_index.Matches.ContainsKey(file.ItemId))
                          .Select(file => file.ItemId))
@@ -95,7 +98,7 @@ public sealed class ArtworkMediaWriter
 
             if (itemIds.Count == 0)
             {
-                if (processAll)
+                if (processAll || purgedDeadEntries)
                 {
                     state.StorageMode = PluginConfiguration.MediaFolderStorage;
                     state.Posters = configuration.Posters;
@@ -111,7 +114,14 @@ public sealed class ArtworkMediaWriter
 
             foreach (var itemId in itemIds)
             {
-                if (!LibraryPolicy.Allows(CompanionModule.Artwork, _libraryManager.GetItemById(itemId))) continue;
+                var currentItem = _libraryManager.GetItemById(itemId);
+                if (currentItem is null)
+                {
+                    RemoveStateEntriesForItem(state, itemId);
+                    continue;
+                }
+
+                if (!LibraryPolicy.Allows(CompanionModule.Artwork, currentItem)) continue;
                 cancellationToken.ThrowIfCancellationRequested();
                 if (!_index.Matches.TryGetValue(itemId, out var artwork)
                     || !items.TryGetValue(itemId, out var item)
@@ -410,12 +420,24 @@ public sealed class ArtworkMediaWriter
                 .ConfigureAwait(false);
             response.EnsureSuccessStatusCode();
 
+            if (source.Size is <= 0 or > MaxArtworkBytes)
+            {
+                throw new InvalidDataException($"Недопустимый размер изображения в манифесте: {source.Path}");
+            }
+
+            if (response.Content.Headers.ContentLength is > MaxArtworkBytes)
+            {
+                throw new InvalidDataException($"Изображение превышает допустимый размер: {source.Path}");
+            }
+
             if (response.Content.Headers.ContentLength is > 0
                 && response.Content.Headers.ContentLength != source.Size)
             {
                 throw new InvalidDataException($"Размер изображения не совпал с манифестом: {source.Path}");
             }
 
+            long totalRead = 0;
+            var maxAllowed = Math.Min(source.Size, MaxArtworkBytes);
             await using (var input = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false))
             await using (var output = new FileStream(
                 temporaryPath,
@@ -425,11 +447,21 @@ public sealed class ArtworkMediaWriter
                 81920,
                 FileOptions.Asynchronous | FileOptions.SequentialScan))
             {
-                await input.CopyToAsync(output, cancellationToken).ConfigureAwait(false);
+                var buffer = new byte[81920];
+                int read;
+                while ((read = await input.ReadAsync(buffer, cancellationToken).ConfigureAwait(false)) > 0)
+                {
+                    totalRead += read;
+                    if (totalRead > maxAllowed)
+                    {
+                        throw new InvalidDataException($"Размер изображения превысил допустимый предел: {source.Path}");
+                    }
+
+                    await output.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
+                }
             }
 
-            var info = new FileInfo(temporaryPath);
-            if (info.Length != source.Size)
+            if (totalRead != source.Size)
             {
                 throw new InvalidDataException($"Размер изображения не совпал с манифестом: {source.Path}");
             }
@@ -465,9 +497,19 @@ public sealed class ArtworkMediaWriter
         }
         finally
         {
-            if (File.Exists(temporaryPath))
+            try
             {
-                File.Delete(temporaryPath);
+                if (File.Exists(temporaryPath))
+                {
+                    File.Delete(temporaryPath);
+                }
+            }
+            catch (Exception cleanupException) when (cleanupException is IOException or UnauthorizedAccessException)
+            {
+                _logger.LogWarning(
+                    cleanupException,
+                    "Custom Artwork: не удалось удалить временный файл {Path}",
+                    temporaryPath);
             }
         }
     }
@@ -715,7 +757,14 @@ public sealed class ArtworkMediaWriter
         var refreshed = new HashSet<Guid>();
         foreach (var (path, file) in state.Files.ToList())
         {
-            if (!LibraryPolicy.Allows(CompanionModule.Artwork, _libraryManager.GetItemById(file.ItemId))) continue;
+            var item = _libraryManager.GetItemById(file.ItemId);
+            if (item is null)
+            {
+                state.Files.Remove(path);
+                continue;
+            }
+
+            if (!LibraryPolicy.Allows(CompanionModule.Artwork, item)) continue;
             var result = DeleteManagedFile(path, file);
             if (result == ManagedDeleteResult.Deleted)
             {
@@ -731,6 +780,32 @@ public sealed class ArtworkMediaWriter
         state.StorageMode = PluginConfiguration.JellyfinStorage;
         SaveState(state);
         return refreshed;
+    }
+
+    private bool PurgeDeletedItemEntries(ManagedMediaState state)
+    {
+        var removedAny = false;
+        foreach (var (path, file) in state.Files.ToList())
+        {
+            if (_libraryManager.GetItemById(file.ItemId) is null)
+            {
+                state.Files.Remove(path);
+                removedAny = true;
+            }
+        }
+
+        return removedAny;
+    }
+
+    private static void RemoveStateEntriesForItem(ManagedMediaState state, Guid itemId)
+    {
+        foreach (var path in state.Files
+                     .Where(pair => pair.Value.ItemId == itemId)
+                     .Select(pair => pair.Key)
+                     .ToList())
+        {
+            state.Files.Remove(path);
+        }
     }
 
     internal static bool DeleteIfUnchanged(string path, ManagedMediaFile managed)
@@ -815,19 +890,6 @@ public sealed class ArtworkMediaWriter
 
     private static void SaveState(ManagedMediaState state)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(StatePath)!);
-        var temporaryPath = $"{StatePath}.{Guid.NewGuid():N}.tmp";
-        try
-        {
-            File.WriteAllText(temporaryPath, JsonSerializer.Serialize(state, JsonOptions), new UTF8Encoding(false));
-            File.Move(temporaryPath, StatePath, true);
-        }
-        finally
-        {
-            if (File.Exists(temporaryPath))
-            {
-                File.Delete(temporaryPath);
-            }
-        }
+        AtomicFileStore.WriteJson(StatePath, state, JsonOptions);
     }
 }

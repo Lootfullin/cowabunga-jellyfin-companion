@@ -175,7 +175,6 @@ public sealed class CollectionNameSynchronizationTests : IDisposable
             } }, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }));
         var providers = new Mock<IProviderManager>(MockBehavior.Strict);
         var task = new ReconcileCollectionMetadataTask(_context.Manager.Object, providers.Object, Mock.Of<IFileSystem>(),
-            new LibraryConfigurationService(_context.Manager.Object, NullLogger<LibraryConfigurationService>.Instance),
             NullLogger<ReconcileCollectionMetadataTask>.Instance);
         await task.ExecuteAsync(new Progress<double>(), default);
         Assert.Empty(providers.Invocations);

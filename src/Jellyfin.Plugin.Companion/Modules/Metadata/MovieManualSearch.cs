@@ -13,11 +13,13 @@ internal static class MovieManualSearch
     {
         var prefix = "https://api.themoviedb.org/3/";
         var key = Uri.EscapeDataString(apiKey);
+        var timeout = TimeSpan.FromSeconds(5);
         async Task<T?> Read<T>(string path) where T : class
         {
             try
             {
-                using var response = await client.GetAsync(prefix + path, token).ConfigureAwait(false);
+                using var response = await CompanionHttpClientFactory.Shared.SendWithRetryAsync(
+                    client, prefix + path, timeout, userAgent: null, logger: null, token).ConfigureAwait(false);
                 if (!response.IsSuccessStatusCode) return null;
                 return JsonSerializer.Deserialize<T>(await response.Content.ReadAsStringAsync(token).ConfigureAwait(false), JsonOptions.Default);
             }

@@ -58,7 +58,7 @@ public class MovieYearAuditTests
         context.Manager.Setup(manager => manager.GetItemList(It.IsAny<InternalItemsQuery>()))
             .Returns(new BaseItem[] { included, excluded });
         context.Manager.Setup(manager => manager.GetItemById(excluded.Id)).Returns(excluded);
-        var controller = new ChooseYourMetaController(null!, null!, context.Manager.Object);
+        var controller = new ChooseYourMetaController(null!, context.Manager.Object, CompanionHttpClientFactory.Shared);
 
         var response = Assert.IsType<OkObjectResult>(controller.CheckMovieYears(default).Result);
         var audit = Assert.IsType<MovieYearAuditResult>(response.Value);

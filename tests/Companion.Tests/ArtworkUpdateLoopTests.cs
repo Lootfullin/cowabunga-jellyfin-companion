@@ -62,7 +62,7 @@ public sealed class ArtworkUpdateLoopTests : IDisposable
     public void Dispose() { _worker.Dispose(); _client.Dispose(); _context.Dispose(); }
     private ArtworkCoordinator CreateWorker() => new(_context.Manager.Object, _providers.Object, Mock.Of<IFileSystem>(), _index, NullLogger<ArtworkCoordinator>.Instance);
     private RefreshIndexTask CreateTask() => new(_index, new ArtworkMediaWriter(_index, _context.Manager.Object, NullLogger<ArtworkMediaWriter>.Instance),
-        _providers.Object, Mock.Of<IFileSystem>(), new ArtworkLibraryConfigurator(_context.Manager.Object, NullLogger<ArtworkLibraryConfigurator>.Instance), NullLogger<RefreshIndexTask>.Instance);
+        _providers.Object, Mock.Of<IFileSystem>(), NullLogger<RefreshIndexTask>.Instance);
     private Task Check() => _task.ExecuteAsync(new Progress<double>(), default);
     private void Persist(BaseItem item) => _persisted[item.Id] = new Movie { Id = item.Id,
         ImageInfos = item.ImageInfos.Select(i => new ItemImageInfo { Type = i.Type, Path = i.Path }).ToArray() };

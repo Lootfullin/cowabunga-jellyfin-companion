@@ -6,6 +6,8 @@ namespace Jellyfin.Plugin.Companion;
 
 internal static class CollectionArtworkStorage
 {
+    internal const int MaxBackupsPerCollection = 10;
+
     // Jellyfin's own collection folders are not folders containing the user's videos.
     internal static bool UsesNativeFolder(BaseItem item) => item is BoxSet
         && !string.IsNullOrWhiteSpace(item.Path)
@@ -30,13 +32,50 @@ internal static class CollectionArtworkStorage
     {
         var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         if (!UsesNativeFolder(item) || !LibraryPolicy.ContainsPath(item.Path, savedPath)) return;
+        var backup = Path.Combine(CompanionPlugin.Instance!.DataFolderPath, "collection-image-backups", item.Id.ToString("N"));
+        var movedAny = false;
         foreach (var path in Aliases(item, type))
         {
             if (Path.GetFullPath(path).Equals(Path.GetFullPath(savedPath), comparison)) continue;
             // Keep obsolete alternatives outside the folder scanned by Jellyfin.
-            var backup = Path.Combine(CompanionPlugin.Instance!.DataFolderPath, "collection-image-backups", item.Id.ToString("N"));
-            Directory.CreateDirectory(backup);
-            File.Move(path, Path.Combine(backup, Guid.NewGuid().ToString("N") + "-" + Path.GetFileName(path)));
+            try
+            {
+                Directory.CreateDirectory(backup);
+                File.Move(path, Path.Combine(backup, Guid.NewGuid().ToString("N") + "-" + Path.GetFileName(path)));
+                movedAny = true;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                // Transient lock or permission issue on an alias must not fail saving the active artwork.
+            }
+        }
+
+        if (movedAny)
+        {
+            PruneBackups(backup, MaxBackupsPerCollection);
+        }
+    }
+
+    internal static void PruneBackups(string backupDirectory, int maxBackups)
+    {
+        try
+        {
+            if (!Directory.Exists(backupDirectory)) return;
+            var files = new DirectoryInfo(backupDirectory)
+                .GetFiles()
+                .OrderByDescending(file => file.LastWriteTimeUtc)
+                .ThenByDescending(file => file.CreationTimeUtc)
+                .Skip(Math.Max(0, maxBackups))
+                .ToArray();
+            foreach (var file in files)
+            {
+                try { file.Delete(); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            // Ignore pruning errors so backup cleanup never breaks artwork saves.
         }
     }
 }

@@ -23,8 +23,11 @@ internal static class TmdbApiKeyResolver
             return configuration.TmdbApiKey.Trim();
         }
 
-        return ResolveFromAssemblies(AppDomain.CurrentDomain.GetAssemblies());
+        return ResolveBuiltIn();
     }
+
+    internal static string? ResolveBuiltIn() =>
+        ResolveFromAssemblies(AppDomain.CurrentDomain.GetAssemblies());
 
     internal static string? ResolveFromAssemblies(
         IEnumerable<Assembly> assemblies)
@@ -38,7 +41,12 @@ internal static class TmdbApiKeyResolver
             var field = tmdbUtils?.GetField(
                 "ApiKey",
                 BindingFlags.Public | BindingFlags.Static);
-            if (field?.GetRawConstantValue() is string apiKey
+            var rawValue = field is null
+                ? null
+                : field.IsLiteral
+                    ? field.GetRawConstantValue()
+                    : field.GetValue(null);
+            if (rawValue is string apiKey
                 && !string.IsNullOrWhiteSpace(apiKey))
             {
                 return apiKey;

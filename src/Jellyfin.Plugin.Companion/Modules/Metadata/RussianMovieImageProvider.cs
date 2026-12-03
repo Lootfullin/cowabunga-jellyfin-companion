@@ -27,13 +27,21 @@ namespace RussianMetadata;
 public sealed class RussianMovieImageProvider : IRemoteImageProvider, IDisposable
 {
     private const string TmdbApiBase = "https://api.themoviedb.org/3";
-    private readonly object _httpClientLock = new();
+    private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(30);
+    private readonly CompanionHttpClientFactory _httpClients;
     private readonly ILogger<RussianMovieImageProvider> _logger;
-    private readonly Dictionary<string, HttpClient> _httpClients = [];
 
-    public RussianMovieImageProvider(ILogger<RussianMovieImageProvider> logger)
+    public RussianMovieImageProvider(
+        CompanionHttpClientFactory httpClients,
+        ILogger<RussianMovieImageProvider> logger)
     {
+        _httpClients = httpClients;
         _logger = logger;
+    }
+
+    internal RussianMovieImageProvider(ILogger<RussianMovieImageProvider> logger)
+        : this(CompanionHttpClientFactory.Shared, logger)
+    {
     }
 
     public string Name => CompanionPlugin.MetadataImageProviderName;
@@ -88,13 +96,11 @@ public sealed class RussianMovieImageProvider : IRemoteImageProvider, IDisposabl
 
         try
         {
-            var httpClient = GetHttpClient(config);
-
             var tmdbId = await ResolveTmdbId(
                 item,
                 tmdbApiKey,
-                httpClient,
-                cancellationToken);
+                config,
+                cancellationToken).ConfigureAwait(false);
             if (tmdbId <= 0)
             {
                 return [];
@@ -106,9 +112,12 @@ public sealed class RussianMovieImageProvider : IRemoteImageProvider, IDisposabl
                 + "&language=ru-RU"
                 + "&append_to_response=images"
                 + "&include_image_language=ru,en";
-            using var response = await httpClient.GetAsync(
+            using var response = await _httpClients.SendTmdbGetAsync(
+                config,
                 detailsUrl,
-                cancellationToken);
+                RequestTimeout,
+                _logger,
+                cancellationToken).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
                 _logger.LogWarning(
@@ -118,7 +127,7 @@ public sealed class RussianMovieImageProvider : IRemoteImageProvider, IDisposabl
                 return [];
             }
 
-            var json = await response.Content.ReadAsStringAsync(cancellationToken);
+            var json = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
             var movie = JsonSerializer.Deserialize<TmdbMovieArtworkResponse>(
                 json,
                 JsonOptions.Default);
@@ -129,11 +138,14 @@ public sealed class RussianMovieImageProvider : IRemoteImageProvider, IDisposabl
             var logoPreference = isRussianMovie
                 ? config.RussianMovieLogoPreference
                 : config.ForeignMovieLogoPreference;
-            var result = ArtworkSelector.Select(
-                movie?.Images,
+            var result = SelectPreferredLanguages(
+                ArtworkSelector.Select(
+                    movie?.Images,
+                    posterPreference,
+                    logoPreference,
+                    Name),
                 posterPreference,
-                logoPreference,
-                Name);
+                logoPreference).ToList();
 
             _logger.LogInformation(
                 "ChooseYourMeta images: movie {TmdbId} classified as {Origin}; found {Count} RU/EN candidates",
@@ -152,13 +164,30 @@ public sealed class RussianMovieImageProvider : IRemoteImageProvider, IDisposabl
         }
     }
 
+    // Jellyfin reorders remote images by the item's metadata language after GetImages.
+    // Returning both languages lets that override our independent artwork preference.
+    internal static IEnumerable<RemoteImageInfo> SelectPreferredLanguages(
+        IEnumerable<RemoteImageInfo> images,
+        ArtworkLanguagePreference posterPreference,
+        ArtworkLanguagePreference logoPreference)
+    {
+        foreach (var group in images.GroupBy(image => image.Type))
+        {
+            var preference = group.Key == ImageType.Primary ? posterPreference : logoPreference;
+            if (preference == ArtworkLanguagePreference.Disabled) continue;
+            var language = preference == ArtworkLanguagePreference.EnglishFirst ? "en" : "ru";
+            var preferred = group.Where(image => string.Equals(image.Language, language, StringComparison.OrdinalIgnoreCase)).ToList();
+            foreach (var image in preferred.Count > 0 ? preferred : group.ToList()) yield return image;
+        }
+    }
+
     public async Task<HttpResponseMessage> GetImageResponse(
         string url,
         CancellationToken cancellationToken)
     {
-        var response = await GetHttpClient(Configuration).GetAsync(
+        var response = await _httpClients.GetProxiedClient(Configuration).GetAsync(
             url,
-            cancellationToken);
+            cancellationToken).ConfigureAwait(false);
         return CompanionPlugin.Images is { } images
             ? await images.TrackDownloadAsync(url, Name, response, cancellationToken).ConfigureAwait(false)
             : response;
@@ -166,21 +195,13 @@ public sealed class RussianMovieImageProvider : IRemoteImageProvider, IDisposabl
 
     public void Dispose()
     {
-        lock (_httpClientLock)
-        {
-            foreach (var httpClient in _httpClients.Values)
-            {
-                httpClient.Dispose();
-            }
-
-            _httpClients.Clear();
-        }
+        // Shared CompanionHttpClientFactory manages pooled HttpClient lifetime.
     }
 
-    private static async Task<int> ResolveTmdbId(
+    private async Task<int> ResolveTmdbId(
         BaseItem item,
         string apiKey,
-        HttpClient httpClient,
+        PluginConfiguration config,
         CancellationToken cancellationToken)
     {
         if (int.TryParse(
@@ -203,73 +224,22 @@ public sealed class RussianMovieImageProvider : IRemoteImageProvider, IDisposabl
             $"{TmdbApiBase}/find/{Uri.EscapeDataString(imdbId)}"
             + $"?api_key={Uri.EscapeDataString(apiKey)}"
             + "&external_source=imdb_id";
-        using var response = await httpClient.GetAsync(findUrl, cancellationToken);
+        using var response = await _httpClients.SendTmdbGetAsync(
+            config,
+            findUrl,
+            RequestTimeout,
+            _logger,
+            cancellationToken).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)
         {
             return 0;
         }
 
-        var json = await response.Content.ReadAsStringAsync(cancellationToken);
+        var json = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
         var find = JsonSerializer.Deserialize<TmdbFindResult>(
             json,
             JsonOptions.Default);
         return find?.MovieResults?.FirstOrDefault()?.Id ?? 0;
-    }
-
-    private static HttpClientHandler CreateProxyHandler(
-        PluginConfiguration config)
-    {
-        var handler = new HttpClientHandler();
-        if (string.IsNullOrWhiteSpace(config.ProxyUrl)
-            || !Uri.TryCreate(config.ProxyUrl, UriKind.Absolute, out var proxyUri)
-            || (proxyUri.Scheme != Uri.UriSchemeHttp
-                && proxyUri.Scheme != Uri.UriSchemeHttps))
-        {
-            return handler;
-        }
-
-        var proxy = new WebProxy(proxyUri);
-        if (!string.IsNullOrWhiteSpace(config.ProxyUsername))
-        {
-            proxy.Credentials = new NetworkCredential(
-                config.ProxyUsername,
-                config.ProxyPassword);
-        }
-
-        handler.Proxy = proxy;
-        handler.UseProxy = true;
-        return handler;
-    }
-
-    private HttpClient GetHttpClient(PluginConfiguration config)
-    {
-        var configurationKey = string.Join(
-            "\n",
-            config.ProxyUrl,
-            config.ProxyUsername,
-            config.ProxyPassword);
-
-        lock (_httpClientLock)
-        {
-            if (_httpClients.TryGetValue(
-                configurationKey,
-                out var existingClient))
-            {
-                return existingClient;
-            }
-
-            var httpClient = new HttpClient(
-                CreateProxyHandler(config),
-                disposeHandler: true)
-            {
-                Timeout = TimeSpan.FromSeconds(30)
-            };
-            httpClient.DefaultRequestHeaders.TryAddWithoutValidation(
-                "Accept",
-                "application/json");
-            _httpClients.Add(configurationKey, httpClient);
-            return httpClient;
-        }
     }
 }
 

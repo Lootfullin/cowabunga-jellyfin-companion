@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Net;
 using System.Net.Http;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -17,16 +16,17 @@ public sealed class RussianSeasonProvider :
     ICustomMetadataProvider<Season>
 {
     private const string TmdbApiBase = "https://api.themoviedb.org/3";
+    private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(10);
 
-    private readonly IHttpClientFactory _httpClientFactory;
+    private readonly CompanionHttpClientFactory _httpClients;
     private readonly ILogger<RussianSeasonProvider> _logger;
     private CompanionPlugin CurrentPlugin => CompanionPlugin.Instance!;
 
     public RussianSeasonProvider(
-        IHttpClientFactory httpClientFactory,
+        CompanionHttpClientFactory httpClients,
         ILogger<RussianSeasonProvider> logger)
     {
-        _httpClientFactory = httpClientFactory;
+        _httpClients = httpClients;
         _logger = logger;
     }
 
@@ -52,7 +52,7 @@ public sealed class RussianSeasonProvider :
             seriesTmdbId.Value,
             info.IndexNumber.Value,
             includePeople: true,
-            cancellationToken);
+            cancellationToken).ConfigureAwait(false);
         if (details is null)
         {
             return result;
@@ -67,7 +67,7 @@ public sealed class RussianSeasonProvider :
                     ?? details.Name
                 : info.Name,
             Overview = config.EnableRussianOverviews
-                ? details.Overview
+                ? MovieTextLocalization.RussianOrNull(details.Overview)
                 : null,
             PremiereDate = ParseDate(details.AirDate),
             ProductionYear = ParseDate(details.AirDate)?.Year
@@ -82,9 +82,9 @@ public sealed class RussianSeasonProvider :
             await TmdbPeopleLocalization.AddLocalizedPeople(
                 details.Credits,
                 result,
-                _httpClientFactory,
+                _httpClients,
                 _logger,
-                cancellationToken);
+                cancellationToken).ConfigureAwait(false);
         }
 
         result.HasMetadata = true;
@@ -102,7 +102,7 @@ public sealed class RussianSeasonProvider :
         MetadataRefreshOptions options,
         CancellationToken cancellationToken)
     {
-        if (!LibraryPolicy.Allows(CompanionModule.Metadata, item)) return ItemUpdateType.None;
+        if (!LibraryPolicy.Allows(CompanionModule.Metadata, item) || item.IsLocked) return ItemUpdateType.None;
 
         var series = item.FindParent<Series>();
         int? seriesTmdbId = series is null
@@ -117,7 +117,7 @@ public sealed class RussianSeasonProvider :
             seriesTmdbId.Value,
             item.IndexNumber.Value,
             includePeople: false,
-            cancellationToken);
+            cancellationToken).ConfigureAwait(false);
         if (details is null)
         {
             return ItemUpdateType.None;
@@ -127,6 +127,7 @@ public sealed class RussianSeasonProvider :
         bool changed = false;
         var russianName = MovieTextLocalization.RussianOrNull(details.Name);
         if (config.EnableRussianTitles
+            && !item.LockedFields.Contains(MetadataField.Name)
             && !string.IsNullOrWhiteSpace(russianName)
             && !string.Equals(
                 item.Name,
@@ -137,14 +138,16 @@ public sealed class RussianSeasonProvider :
             changed = true;
         }
 
+        var russianOverview = MovieTextLocalization.RussianOrNull(details.Overview);
         if (config.EnableRussianOverviews
-            && !string.IsNullOrWhiteSpace(details.Overview)
+            && !item.LockedFields.Contains(MetadataField.Overview)
+            && !string.IsNullOrWhiteSpace(russianOverview)
             && !string.Equals(
                 item.Overview,
-                details.Overview,
+                russianOverview,
                 StringComparison.Ordinal))
         {
-            item.Overview = details.Overview;
+            item.Overview = russianOverview;
             changed = true;
         }
 
@@ -174,8 +177,7 @@ public sealed class RussianSeasonProvider :
         string url,
         CancellationToken cancellationToken)
     {
-        return _httpClientFactory.CreateClient("RussianMetadata")
-            .GetAsync(url, cancellationToken);
+        return _httpClients.GetDirectClient().GetAsync(url, cancellationToken);
     }
 
     private async Task<TmdbSeasonDetails?> FetchSeason(
@@ -195,24 +197,19 @@ public sealed class RussianSeasonProvider :
 
         try
         {
-            using var handler = CreateProxyHandler(config);
-            using var httpClient = new HttpClient(
-                handler,
-                disposeHandler: true);
-            httpClient.Timeout = TimeSpan.FromSeconds(10);
-            httpClient.DefaultRequestHeaders.TryAddWithoutValidation(
-                "Accept",
-                "application/json");
-
             var url =
                 $"{TmdbApiBase}/tv/{seriesTmdbId}/season/{seasonNumber}?api_key={Uri.EscapeDataString(apiKey)}&language=ru-RU";
             if (includePeople)
             {
                 url += "&append_to_response=credits";
             }
-            using var response = await httpClient.GetAsync(
+
+            using var response = await _httpClients.SendTmdbGetAsync(
+                config,
                 url,
-                cancellationToken);
+                RequestTimeout,
+                _logger,
+                cancellationToken).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
                 _logger.LogWarning(
@@ -224,7 +221,7 @@ public sealed class RussianSeasonProvider :
             }
 
             var json = await response.Content.ReadAsStringAsync(
-                cancellationToken);
+                cancellationToken).ConfigureAwait(false);
             return JsonSerializer.Deserialize<TmdbSeasonDetails>(
                 json,
                 JsonOptions.Default);
@@ -238,34 +235,6 @@ public sealed class RussianSeasonProvider :
                 seasonNumber);
             return null;
         }
-    }
-
-    private HttpClientHandler CreateProxyHandler(
-        Configuration.PluginConfiguration config)
-    {
-        var handler = new HttpClientHandler();
-        if (string.IsNullOrWhiteSpace(config.ProxyUrl))
-        {
-            return handler;
-        }
-
-        var proxyUri = new UriBuilder(config.ProxyUrl);
-        if (proxyUri.Scheme is not ("http" or "https"))
-        {
-            return handler;
-        }
-
-        var proxy = new WebProxy(config.ProxyUrl);
-        if (!string.IsNullOrWhiteSpace(config.ProxyUsername))
-        {
-            proxy.Credentials = new NetworkCredential(
-                config.ProxyUsername,
-                config.ProxyPassword);
-        }
-
-        handler.Proxy = proxy;
-        handler.UseProxy = true;
-        return handler;
     }
 
     private static int? ExtractTmdbId(

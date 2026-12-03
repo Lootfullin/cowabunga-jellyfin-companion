@@ -22,6 +22,7 @@ public sealed partial class ArtworkIndex
     private const int MaxManifestBytes = 32 * 1024 * 1024;
     private const int MaxManifestFiles = 100_000;
     private const long MaxArtworkBytes = 100 * 1024 * 1024;
+    internal const int MaxCollectionKeyLength = 128;
     private const string RevisionFileName = "artwork-index.revision.json";
     private const string ManifestFileName = "artwork-index.v1.json";
     private const string MediaPath = "Media";
@@ -39,6 +40,7 @@ public sealed partial class ArtworkIndex
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly ILibraryManager _libraryManager;
     private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly object _stateSync = new();
 
     private Dictionary<ArtworkIdentity, ArtworkSet> _byIdentity = [];
     private Dictionary<Guid, ArtworkSet> _byItemId = [];
@@ -46,6 +48,11 @@ public sealed partial class ArtworkIndex
     private ArtworkManifest? _manifest;
     private ArtworkState? _pendingState;
     private Func<BaseItem, ArtworkSet?>? _matchNewItem;
+    private IReadOnlyCollection<Guid> _changedItemIds = Array.Empty<Guid>();
+    private IReadOnlyDictionary<Guid, IReadOnlyCollection<ImageType>> _changedImageTypes =
+        new Dictionary<Guid, IReadOnlyCollection<ImageType>>();
+    private string _indexError = string.Empty;
+    private string _lastDownloadError = string.Empty;
 
     public ArtworkIndex(
         ILogger<ArtworkIndex> logger,
@@ -63,28 +70,60 @@ public sealed partial class ArtworkIndex
 
     public string Revision { get; private set; } = string.Empty;
 
-    public string LastError { get; private set; } = string.Empty;
+    public string IndexError
+    {
+        get { lock (_stateSync) return _indexError; }
+        private set { lock (_stateSync) _indexError = value; }
+    }
 
-    internal bool RemoteArtworkAvailable => string.IsNullOrWhiteSpace(LastError);
+    public string LastError => IndexError;
 
-    public IReadOnlyCollection<Guid> ChangedItemIds { get; private set; } = Array.Empty<Guid>();
+    public string LastDownloadError
+    {
+        get { lock (_stateSync) return _lastDownloadError; }
+        private set { lock (_stateSync) _lastDownloadError = value; }
+    }
 
-    internal IReadOnlyDictionary<Guid, IReadOnlyCollection<ImageType>> ChangedImageTypes { get; private set; }
-        = new Dictionary<Guid, IReadOnlyCollection<ImageType>>();
+    internal bool RemoteArtworkAvailable => string.IsNullOrWhiteSpace(IndexError);
 
-    internal IReadOnlyDictionary<Guid, ArtworkSet> Matches => _byItemId;
+    public IReadOnlyCollection<Guid> ChangedItemIds
+    {
+        get { lock (_stateSync) return _changedItemIds; }
+    }
+
+    internal IReadOnlyDictionary<Guid, IReadOnlyCollection<ImageType>> ChangedImageTypes
+    {
+        get { lock (_stateSync) return _changedImageTypes; }
+    }
+
+    internal IReadOnlyDictionary<Guid, ArtworkSet> Matches
+    {
+        get { lock (_stateSync) return _byItemId; }
+    }
 
     internal void AcknowledgeChanges()
     {
-        if (_pendingState is null)
+        ArtworkState? pending;
+        lock (_stateSync)
+        {
+            pending = _pendingState;
+        }
+
+        if (pending is null)
         {
             return;
         }
 
-        SaveJsonAtomically(StatePath, _pendingState);
-        _pendingState = null;
-        ChangedItemIds = Array.Empty<Guid>();
-        ChangedImageTypes = new Dictionary<Guid, IReadOnlyCollection<ImageType>>();
+        AtomicFileStore.WriteJson(StatePath, pending, JsonOptions);
+        lock (_stateSync)
+        {
+            if (ReferenceEquals(_pendingState, pending))
+            {
+                _pendingState = null;
+                _changedItemIds = Array.Empty<Guid>();
+                _changedImageTypes = new Dictionary<Guid, IReadOnlyCollection<ImageType>>();
+            }
+        }
     }
 
     private static string DataFolder =>
@@ -100,20 +139,30 @@ public sealed partial class ArtworkIndex
 
     internal ArtworkSet? Find(BaseItem item)
     {
-        if (_byItemId.TryGetValue(item.Id, out var byItemId))
+        Dictionary<Guid, ArtworkSet> byItemId;
+        Dictionary<ArtworkIdentity, ArtworkSet> byIdentity;
+        Func<BaseItem, ArtworkSet?>? matchNewItem;
+        lock (_stateSync)
         {
-            return byItemId;
+            byItemId = _byItemId;
+            byIdentity = _byIdentity;
+            matchNewItem = _matchNewItem;
+        }
+
+        if (byItemId.TryGetValue(item.Id, out var matchedByItemId))
+        {
+            return matchedByItemId;
         }
 
         if (TryGetIdentity(item, out var identity)
-            && _byIdentity.TryGetValue(identity, out var byIdentity))
+            && byIdentity.TryGetValue(identity, out var matchedByIdentity))
         {
-            return byIdentity;
+            return matchedByIdentity;
         }
 
         // A collection can be created while the library map is still fresh.
         // Match it against the already downloaded manifest without waiting for a full rebuild.
-        return _matchNewItem?.Invoke(item);
+        return matchNewItem?.Invoke(item);
     }
 
     public async Task BuildAsync(
@@ -125,7 +174,7 @@ public sealed partial class ArtworkIndex
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            LastError = string.Empty;
+            IndexError = string.Empty;
             progress?.Report(1);
 
             await RefreshManifestAsync(cancellationToken).ConfigureAwait(false);
@@ -133,7 +182,7 @@ public sealed partial class ArtworkIndex
 
             if (_manifest is null)
             {
-                LastError = "Нет доступного индекса artwork.";
+                IndexError = "Нет доступного индекса artwork.";
                 return;
             }
 
@@ -160,7 +209,7 @@ public sealed partial class ArtworkIndex
             or UnauthorizedAccessException
             or InvalidDataException)
         {
-            LastError = exception.Message;
+            IndexError = exception.Message;
             _logger.LogWarning(exception, "Custom Artwork: не удалось обновить индекс");
 
             if (_manifest is null)
@@ -205,9 +254,15 @@ public sealed partial class ArtworkIndex
         string url,
         CancellationToken cancellationToken)
     {
+        HashSet<string> allowedPaths;
+        lock (_stateSync)
+        {
+            allowedPaths = _allowedPaths;
+        }
+
         if (!Uri.TryCreate(url, UriKind.Absolute, out var requested)
             || !TryGetRelativeArtworkPath(requested, BuildUri(ServiceBaseUri, MediaPath), out var path)
-            || !_allowedPaths.Contains(path))
+            || !allowedPaths.Contains(path))
         {
             throw new InvalidOperationException("Custom Artwork rejected an unexpected image URL.");
         }
@@ -221,7 +276,16 @@ public sealed partial class ArtworkIndex
                 .ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
-                LastError = $"Облако artwork вернуло HTTP {(int)response.StatusCode}.";
+                // Single-file download failures must not disable cloud artwork for the entire server.
+                LastDownloadError = $"Облако artwork вернуло HTTP {(int)response.StatusCode}.";
+                _logger.LogWarning(
+                    "Custom Artwork: ошибка загрузки файла {Path} (HTTP {StatusCode})",
+                    path,
+                    (int)response.StatusCode);
+            }
+            else
+            {
+                LastDownloadError = string.Empty;
             }
 
             return response;
@@ -230,7 +294,8 @@ public sealed partial class ArtworkIndex
             exception is HttpRequestException
             || exception is TaskCanceledException && !cancellationToken.IsCancellationRequested)
         {
-            LastError = exception.Message;
+            LastDownloadError = exception.Message;
+            _logger.LogWarning(exception, "Custom Artwork: ошибка загрузки файла {Path}", path);
             throw;
         }
     }
@@ -266,7 +331,7 @@ public sealed partial class ArtworkIndex
             cancellationToken).ConfigureAwait(false);
 
         ValidateManifest(manifest, revision.Revision);
-        SaveJsonAtomically(ManifestCachePath, manifest);
+        AtomicFileStore.WriteJson(ManifestCachePath, manifest, JsonOptions);
         _manifest = manifest;
     }
 
@@ -379,23 +444,30 @@ public sealed partial class ArtworkIndex
                 currentFingerprint: null);
         }
 
-        _byIdentity = identities;
-        _byItemId = itemIds;
-        _matchNewItem = item => MatchItem(item, byRelease, byCollection, byPublishedIdentity,
-            byCollectionPart, byCustomCollectionKey, null);
-        _allowedPaths = manifest.Files.SelectMany(file => new[] { file.Path }
+        var allowedPaths = manifest.Files.SelectMany(file => new[] { file.Path }
             .Concat((file.Previews?.Values ?? Enumerable.Empty<ArtworkPreview?>())
                 .Where(IsUsablePreview).Select(preview => preview!.Path)))
             .ToHashSet(StringComparer.Ordinal);
-        Count = itemIds.Count;
-        ChangedItemIds = changed;
-        ChangedImageTypes = changedImageTypes.ToDictionary(
+        Func<BaseItem, ArtworkSet?> matchNewItem = item => MatchItem(item, byRelease, byCollection, byPublishedIdentity,
+            byCollectionPart, byCustomCollectionKey, null);
+        IReadOnlyDictionary<Guid, IReadOnlyCollection<ImageType>> changedTypesSnapshot = changedImageTypes.ToDictionary(
             pair => pair.Key,
             pair => (IReadOnlyCollection<ImageType>)pair.Value.ToArray());
-        // An ordinary remote-image request may build the index before the
-        // scheduled task runs. Keep the diff pending until that task has queued
-        // every affected item; otherwise the request silently consumes changes.
-        _pendingState = currentState;
+
+        lock (_stateSync)
+        {
+            _byIdentity = identities;
+            _byItemId = itemIds;
+            _matchNewItem = matchNewItem;
+            _allowedPaths = allowedPaths;
+            Count = itemIds.Count;
+            _changedItemIds = changed;
+            _changedImageTypes = changedTypesSnapshot;
+            // An ordinary remote-image request may build the index before the
+            // scheduled task runs. Keep the diff pending until that task has queued
+            // every affected item; otherwise the request silently consumes changes.
+            _pendingState = currentState;
+        }
     }
 
     internal static IReadOnlyCollection<ImageType> GetChangedImageTypes(
@@ -744,11 +816,11 @@ public sealed partial class ArtworkIndex
             var candidate = new ArtworkSet();
             foreach (var file in group.OrderByDescending(ArtworkFilePriority).ThenBy(file => file.Path, StringComparer.OrdinalIgnoreCase))
             {
-                if (IsPoster(file.Path))
+                if (IsPoster(file))
                 {
                     candidate.Poster ??= file;
                 }
-                else if (IsLogo(file.Path))
+                else if (IsLogo(file))
                 {
                     candidate.Logo ??= file;
                 }
@@ -937,7 +1009,12 @@ public sealed partial class ArtworkIndex
                 || (file.TmdbId is <= 0)
                 || file.CollectionPartTmdbIds.Any(id => id <= 0)
                 || (file.Scope != "collection" && file.CollectionPartTmdbIds.Count > 0)
-                || (file.CollectionKey is not null && !CustomCollectionKeyRegex().IsMatch(file.CollectionKey))
+                || (!string.IsNullOrEmpty(file.ArtworkType)
+                    && !file.ArtworkType.Equals("poster", StringComparison.OrdinalIgnoreCase)
+                    && !file.ArtworkType.Equals("logo", StringComparison.OrdinalIgnoreCase))
+                || (file.CollectionKey is not null
+                    && (file.CollectionKey.Length > MaxCollectionKeyLength
+                        || !CustomCollectionKeyRegex().IsMatch(file.CollectionKey)))
                 || (manifest.SchemaVersion == 2
                     && file.Scope == "collection"
                     && ((file.TmdbId is not null) == (file.CollectionKey is not null)))
@@ -990,24 +1067,6 @@ public sealed partial class ArtworkIndex
         }
     }
 
-    private static void SaveJsonAtomically<T>(string path, T value)
-    {
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        var temporaryPath = $"{path}.{Guid.NewGuid():N}.tmp";
-        try
-        {
-            File.WriteAllText(temporaryPath, JsonSerializer.Serialize(value, JsonOptions), new UTF8Encoding(false));
-            File.Move(temporaryPath, path, true);
-        }
-        finally
-        {
-            if (File.Exists(temporaryPath))
-            {
-                File.Delete(temporaryPath);
-            }
-        }
-    }
-
     internal static string ReleaseKey(string name) =>
         QualityTagRegex().Replace(name, string.Empty).Trim().ToLowerInvariant();
 
@@ -1027,7 +1086,17 @@ public sealed partial class ArtworkIndex
         return NonCollectionCharacterRegex().Replace(normalized, string.Empty);
     }
 
-    private static bool IsPoster(string path)
+    internal static bool IsPoster(ArtworkManifestFile file) =>
+        !string.IsNullOrWhiteSpace(file.ArtworkType)
+            ? file.ArtworkType.Equals("poster", StringComparison.OrdinalIgnoreCase)
+            : IsPosterPath(file.Path);
+
+    internal static bool IsLogo(ArtworkManifestFile file) =>
+        !string.IsNullOrWhiteSpace(file.ArtworkType)
+            ? file.ArtworkType.Equals("logo", StringComparison.OrdinalIgnoreCase)
+            : IsLogoPath(file.Path);
+
+    private static bool IsPosterPath(string path)
     {
         var name = Path.GetFileName(path);
         return name.Equals("poster.jpg", StringComparison.OrdinalIgnoreCase)
@@ -1038,7 +1107,7 @@ public sealed partial class ArtworkIndex
             || name.EndsWith("-poster.png", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static bool IsLogo(string path)
+    private static bool IsLogoPath(string path)
     {
         var name = Path.GetFileName(path);
         return name.Equals("clearlogo.png", StringComparison.OrdinalIgnoreCase)
@@ -1113,12 +1182,12 @@ public sealed partial class ArtworkIndex
     [GeneratedRegex(@"\s*\[[^\]]*\]\s*$", RegexOptions.CultureInvariant)]
     private static partial Regex QualityTagRegex();
 
-    [GeneratedRegex(@"[^0-9a-zа-я]", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"[^0-9a-zа-яё]", RegexOptions.CultureInvariant)]
     private static partial Regex NonCollectionCharacterRegex();
 
     [GeneratedRegex(@"^[0-9a-fA-F]{64}$", RegexOptions.CultureInvariant)]
     private static partial Regex Sha256Regex();
 
-    [GeneratedRegex(@"^[a-z0-9]{1,200}$", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^[a-z0-9]{1,128}$", RegexOptions.CultureInvariant)]
     private static partial Regex CustomCollectionKeyRegex();
 }

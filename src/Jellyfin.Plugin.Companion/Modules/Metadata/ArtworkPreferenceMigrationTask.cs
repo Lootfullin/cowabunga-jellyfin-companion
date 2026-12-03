@@ -6,14 +6,11 @@ namespace RussianMetadata;
 public sealed class ArtworkPreferenceMigrationTask : IScheduledTask
 {
     private const int CurrentSchemaVersion = 1;
-    private readonly LibraryConfigurationService _configurationService;
     private readonly ArtworkPreferenceRefreshService _artworkRefreshService;
 
     public ArtworkPreferenceMigrationTask(
-        LibraryConfigurationService configurationService,
         ArtworkPreferenceRefreshService artworkRefreshService)
     {
-        _configurationService = configurationService;
         _artworkRefreshService = artworkRefreshService;
     }
 
@@ -39,7 +36,7 @@ public sealed class ArtworkPreferenceMigrationTask : IScheduledTask
             return Task.CompletedTask;
         }
 
-        _configurationService.Apply();
+        CompanionPlugin.Libraries?.Apply();
         _artworkRefreshService.Queue(CreateRefreshRequest(plugin.Configuration));
         plugin.Configuration.ArtworkRefreshSchemaVersion = CurrentSchemaVersion;
         plugin.SaveConfiguration();

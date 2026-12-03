@@ -59,37 +59,4 @@ public sealed class RefreshIndexTaskTests
             expected,
             ArtworkIndex.GetChangedImageTypes(previous, current));
     }
-
-    [Fact]
-    public void CollectionRefreshesOnlyRoleRemovedFromCloud()
-    {
-        var artwork = new ArtworkSet
-        {
-            Logo = new ArtworkManifestFile { Path = "clearlogo.png" },
-        };
-
-        var result = RefreshIndexTask.GetRemovedImageTypes(
-            artwork,
-            [ImageType.Primary, ImageType.Logo]);
-
-        Assert.Equal([ImageType.Primary], result);
-    }
-
-    [Fact]
-    public void RefreshQueueDropsEmptyIdsAndMergesDuplicateRoles()
-    {
-        var itemId = Guid.NewGuid();
-        var requests = new[]
-        {
-            new ArtworkRefreshRequest(Guid.Empty, [ImageType.Primary]),
-            new ArtworkRefreshRequest(itemId, [ImageType.Primary]),
-            new ArtworkRefreshRequest(itemId, [ImageType.Primary, ImageType.Logo]),
-        };
-
-        var merged = RefreshIndexTask.MergeRefreshRequests(requests);
-
-        var request = Assert.Single(merged);
-        Assert.Equal(itemId, request.ItemId);
-        Assert.Equal([ImageType.Primary, ImageType.Logo], request.ImageTypes);
-    }
 }

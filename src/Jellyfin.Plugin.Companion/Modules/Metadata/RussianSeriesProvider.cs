@@ -19,21 +19,24 @@ namespace RussianMetadata;
 
 public partial class RussianSeriesProvider : IRemoteMetadataProvider<Series, SeriesInfo>, ICustomMetadataProvider<Series>
 {
-    private readonly IHttpClientFactory _httpClientFactory;
+    private readonly CompanionHttpClientFactory _httpClients;
     private readonly ILogger<RussianSeriesProvider> _logger;
     private CompanionPlugin CurrentPlugin => CompanionPlugin.Instance!;
 
     private const string TmdbApiBase = "https://api.themoviedb.org/3";
     private const string WikidataSparqlEndpoint = "https://query.wikidata.org/sparql";
+    private static readonly TimeSpan TmdbTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan WikidataTimeout = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan WikidataSearchTimeout = TimeSpan.FromSeconds(5);
 
-    [GeneratedRegex(@"\b(tt\d{7,8})\b")]
+    [GeneratedRegex(@"\b(tt\d{7,})\b")]
     private static partial Regex ImdbIdRegex();
 
     public RussianSeriesProvider(
-        IHttpClientFactory httpClientFactory,
+        CompanionHttpClientFactory httpClients,
         ILogger<RussianSeriesProvider> logger)
     {
-        _httpClientFactory = httpClientFactory;
+        _httpClients = httpClients;
         _logger = logger;
     }
 
@@ -109,7 +112,7 @@ public partial class RussianSeriesProvider : IRemoteMetadataProvider<Series, Ser
 
     public async Task<ItemUpdateType> FetchAsync(Series item, MetadataRefreshOptions options, CancellationToken cancellationToken)
     {
-        if (!LibraryPolicy.Allows(CompanionModule.Metadata, item)) return ItemUpdateType.None;
+        if (!LibraryPolicy.Allows(CompanionModule.Metadata, item) || item.IsLocked) return ItemUpdateType.None;
 
         // Try to get IMDb ID from provider IDs (e.g., from NFO or other metadata provider)
         if (!item.TryGetProviderId("Imdb", out var imdbId) || string.IsNullOrEmpty(imdbId))
@@ -176,6 +179,7 @@ public partial class RussianSeriesProvider : IRemoteMetadataProvider<Series, Ser
 
         if ((tmdbSuccess || wikidataSuccess) && tempResult.Item != null)
         {
+            var changed = false;
             var resolvedTmdbId = MovieLookup.ExtractTmdbId(tempResult.Item.ProviderIds);
             var identityChanged = resolvedTmdbId is not null
                 && resolvedTmdbId != knownTmdbId;
@@ -184,25 +188,79 @@ public partial class RussianSeriesProvider : IRemoteMetadataProvider<Series, Ser
                 item.SetProviderId(
                     MetadataProvider.Tmdb,
                     resolvedTmdbId!.Value.ToString(CultureInfo.InvariantCulture));
+                changed = true;
             }
 
-            if (config.EnableRussianTitles && !string.IsNullOrEmpty(tempResult.Item.Name))
+            var russianName = MovieTextLocalization.RussianOrNull(tempResult.Item.Name);
+            if (config.EnableRussianTitles
+                && !item.LockedFields.Contains(MetadataField.Name)
+                && !string.IsNullOrWhiteSpace(russianName)
+                && !string.Equals(item.Name, russianName, StringComparison.Ordinal))
             {
-                item.Name = tempResult.Item.Name;
+                item.Name = russianName;
+                changed = true;
                 _logger.LogInformation("RussianMetadata (Series): FetchAsync — set name to {Name}", item.Name);
             }
 
-            if (config.EnableRussianOverviews && !string.IsNullOrEmpty(tempResult.Item.Overview))
+            var russianOverview = MovieTextLocalization.RussianOrNull(tempResult.Item.Overview);
+            if (config.EnableRussianOverviews
+                && !item.LockedFields.Contains(MetadataField.Overview)
+                && !string.IsNullOrWhiteSpace(russianOverview)
+                && !string.Equals(item.Overview, russianOverview, StringComparison.Ordinal))
             {
-                item.Overview = tempResult.Item.Overview;
+                item.Overview = russianOverview;
+                changed = true;
                 _logger.LogInformation("RussianMetadata (Series): FetchAsync — set overview ({Len} chars)", item.Overview.Length);
             }
 
-            return ItemUpdateType.MetadataEdit;
+            return changed ? ItemUpdateType.MetadataEdit : ItemUpdateType.None;
         }
 
         _logger.LogInformation("RussianMetadata (Series): FetchAsync — no Russian data for {Name}", item.Name);
         return ItemUpdateType.None;
+    }
+
+    private async Task<int?> FindSeriesByImdbAsync(
+        Configuration.PluginConfiguration config,
+        string apiKey,
+        string? imdbId,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(imdbId)) return null;
+
+        try
+        {
+            var findUrl = $"{TmdbApiBase}/find/{Uri.EscapeDataString(imdbId)}?api_key={Uri.EscapeDataString(apiKey)}&external_source=imdb_id";
+            _logger.LogInformation("RussianMetadata (Series): TMDB find URL (without key): {Url}", CompanionHttpClientFactory.MaskApiKey(findUrl));
+            _logger.LogInformation("RussianMetadata (Series): TMDB find for {ImdbId}", imdbId);
+
+            using var findResponse = await _httpClients.SendTmdbGetAsync(config, findUrl, TmdbTimeout, _logger, cancellationToken).ConfigureAwait(false);
+            _logger.LogInformation("RussianMetadata (Series): TMDB find response status: {Status}", (int)findResponse.StatusCode);
+            if (!findResponse.IsSuccessStatusCode)
+            {
+                _logger.LogWarning("RussianMetadata (Series): TMDB find failed ({Status})", findResponse.StatusCode);
+                return null;
+            }
+
+            var findJson = await findResponse.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            var findData = JsonSerializer.Deserialize<TmdbFindResult>(findJson, JsonOptions.Default);
+            var tvRef = findData?.TvResults is { Count: 1 }
+                ? findData.TvResults[0]
+                : null;
+            var resolved = tvRef is { Id: > 0 } ? tvRef.Id : (int?)null;
+            _logger.LogInformation("RussianMetadata (Series): TMDB find result — tvResults={Count}, tmdbId={Id}", findData?.TvResults?.Count ?? 0, resolved?.ToString() ?? "N/A");
+            return resolved;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or JsonException
+            || (ex is OperationCanceledException && !cancellationToken.IsCancellationRequested))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            _logger.LogWarning(
+                "RussianMetadata (Series): IMDb cross-check for {ImdbId} failed ({ErrorType}); using the regular TMDB lookup",
+                imdbId,
+                ex.GetType().Name);
+            return null;
+        }
     }
 
     private async Task<bool> TryTmdbSeries(
@@ -220,46 +278,17 @@ public partial class RussianSeriesProvider : IRemoteMetadataProvider<Series, Ser
 
         try
         {
-            var handler = CreateProxyHandler(config);
-            using var httpClient = new HttpClient(handler, disposeHandler: true);
-            httpClient.DefaultRequestHeaders.TryAddWithoutValidation("Accept", "application/json");
-            httpClient.Timeout = TimeSpan.FromSeconds(5);
-
-            int? tmdbId = null;
-
-            // Path A: Find by IMDb ID
-            if (!string.IsNullOrEmpty(imdbId))
+            // Path A: Find by IMDb ID (optional cross-check; failure falls back to knownTmdbId)
+            var tmdbId = await FindSeriesByImdbAsync(config, tmdbApiKey, imdbId, cancellationToken).ConfigureAwait(false);
+            if (tmdbId is not null
+                && knownTmdbId is not null
+                && tmdbId != knownTmdbId)
             {
-                var findUrl = $"{TmdbApiBase}/find/{imdbId}?api_key={Uri.EscapeDataString(tmdbApiKey)}&external_source=imdb_id";
-                _logger.LogInformation("RussianMetadata (Series): TMDB find URL (without key): {Url}", findUrl.Replace(tmdbApiKey, "***"));
-                _logger.LogInformation("RussianMetadata (Series): TMDB find for {ImdbId}", imdbId);
-
-                using var findResponse = await httpClient.GetAsync(findUrl, cancellationToken);
-                _logger.LogInformation("RussianMetadata (Series): TMDB find response status: {Status}", (int)findResponse.StatusCode);
-                if (findResponse.IsSuccessStatusCode)
-                {
-                    var findJson = await findResponse.Content.ReadAsStringAsync(cancellationToken);
-                    var findData = JsonSerializer.Deserialize<TmdbFindResult>(findJson, JsonOptions.Default);
-                    var tvRef = findData?.TvResults is { Count: 1 }
-                        ? findData.TvResults[0]
-                        : null;
-                    tmdbId = tvRef?.Id;
-                    if (tmdbId is not null
-                        && knownTmdbId is not null
-                        && tmdbId != knownTmdbId)
-                    {
-                        _logger.LogWarning(
-                            "ChooseYourMeta: correcting series TMDB ID {OldTmdbId} -> {NewTmdbId} using IMDb {ImdbId}",
-                            knownTmdbId,
-                            tmdbId,
-                            imdbId);
-                    }
-                    _logger.LogInformation("RussianMetadata (Series): TMDB find result — tvResults={Count}, tmdbId={Id}", findData?.TvResults?.Count ?? 0, tmdbId?.ToString() ?? "N/A");
-                }
-                else
-                {
-                    _logger.LogWarning("RussianMetadata (Series): TMDB find failed ({Status})", findResponse.StatusCode);
-                }
+                _logger.LogWarning(
+                    "ChooseYourMeta: correcting series TMDB ID {OldTmdbId} -> {NewTmdbId} using IMDb {ImdbId}",
+                    knownTmdbId,
+                    tmdbId,
+                    imdbId);
             }
 
             // Preserve a known Jellyfin identity unless an exact IMDb mapping
@@ -271,14 +300,14 @@ public partial class RussianSeriesProvider : IRemoteMetadataProvider<Series, Ser
             {
                 var query = Uri.EscapeDataString(name);
                 var searchUrl = $"{TmdbApiBase}/search/tv?api_key={Uri.EscapeDataString(tmdbApiKey)}&language=ru-RU&query={query}";
-                _logger.LogInformation("RussianMetadata (Series): TMDB search URL (without key): {Url}", searchUrl.Replace(tmdbApiKey, "***"));
+                _logger.LogInformation("RussianMetadata (Series): TMDB search URL (without key): {Url}", CompanionHttpClientFactory.MaskApiKey(searchUrl));
                 _logger.LogInformation("RussianMetadata (Series): TMDB search by name: {Name}", name);
 
-                using var searchResponse = await httpClient.GetAsync(searchUrl, cancellationToken);
+                using var searchResponse = await _httpClients.SendTmdbGetAsync(config, searchUrl, TmdbTimeout, _logger, cancellationToken).ConfigureAwait(false);
                 _logger.LogInformation("RussianMetadata (Series): TMDB search response status: {Status}", (int)searchResponse.StatusCode);
                 if (searchResponse.IsSuccessStatusCode)
                 {
-                    var searchJson = await searchResponse.Content.ReadAsStringAsync(cancellationToken);
+                    var searchJson = await searchResponse.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
                     var searchResult = JsonSerializer.Deserialize<SeriesTmdbTvSearchResponse>(searchJson, JsonOptions.Default);
                     var selected = SeriesLookup.SelectCandidate(
                         searchResult?.Results,
@@ -318,10 +347,10 @@ public partial class RussianSeriesProvider : IRemoteMetadataProvider<Series, Ser
             {
                 detailsUrl += "&append_to_response=credits";
             }
-            _logger.LogInformation("RussianMetadata (Series): TMDB details URL (without key): {Url}", detailsUrl.Replace(tmdbApiKey, "***"));
+            _logger.LogInformation("RussianMetadata (Series): TMDB details URL (without key): {Url}", CompanionHttpClientFactory.MaskApiKey(detailsUrl));
             _logger.LogInformation("RussianMetadata (Series): TMDB details for ID {TmdbId}", tmdbId);
 
-            using var detailsResponse = await httpClient.GetAsync(detailsUrl, cancellationToken);
+            using var detailsResponse = await _httpClients.SendTmdbGetAsync(config, detailsUrl, TmdbTimeout, _logger, cancellationToken).ConfigureAwait(false);
             _logger.LogInformation("RussianMetadata (Series): TMDB details response status: {Status}", (int)detailsResponse.StatusCode);
             if (!detailsResponse.IsSuccessStatusCode)
             {
@@ -329,7 +358,7 @@ public partial class RussianSeriesProvider : IRemoteMetadataProvider<Series, Ser
                 return false;
             }
 
-            var detailsJson = await detailsResponse.Content.ReadAsStringAsync(cancellationToken);
+            var detailsJson = await detailsResponse.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
             var tvDetails = JsonSerializer.Deserialize<SeriesTmdbTvDetails>(detailsJson, JsonOptions.Default);
             _logger.LogInformation("RussianMetadata (Series): TMDB details parsed — Name={N}, OriginalName={On}, OverviewLen={Ol}", tvDetails?.Name ?? "N", tvDetails?.OriginalName ?? "N", tvDetails?.Overview?.Length ?? 0);
 
@@ -340,16 +369,23 @@ public partial class RussianSeriesProvider : IRemoteMetadataProvider<Series, Ser
             result.Item ??= new Series();
 
             // TMDB runs first now, so always apply its data
-            if (!string.IsNullOrEmpty(tvDetails.Name) && config.EnableRussianTitles)
+            if (config.EnableRussianTitles)
             {
-                result.Item.Name = tvDetails.Name;
-                _logger.LogInformation("RussianMetadata (Series): TMDB — set name: {Name}", tvDetails.Name);
+                var localizedName = MovieTextLocalization.RussianOrNull(tvDetails.Name)
+                    ?? tvDetails.Name?.Trim()
+                    ?? tvDetails.OriginalName?.Trim();
+                if (!string.IsNullOrEmpty(localizedName))
+                {
+                    result.Item.Name = localizedName;
+                    _logger.LogInformation("RussianMetadata (Series): TMDB — set name: {Name}", localizedName);
+                }
             }
 
-            if (!string.IsNullOrEmpty(tvDetails.Overview) && config.EnableRussianOverviews)
+            var russianOverview = MovieTextLocalization.RussianOrNull(tvDetails.Overview);
+            if (!string.IsNullOrEmpty(russianOverview) && config.EnableRussianOverviews)
             {
-                result.Item.Overview = tvDetails.Overview;
-                _logger.LogInformation("RussianMetadata (Series): TMDB — set overview ({Len} chars)", tvDetails.Overview.Length);
+                result.Item.Overview = russianOverview;
+                _logger.LogInformation("RussianMetadata (Series): TMDB — set overview ({Len} chars)", russianOverview.Length);
             }
 
             if (!string.IsNullOrEmpty(tvDetails.OriginalName))
@@ -374,9 +410,9 @@ public partial class RussianSeriesProvider : IRemoteMetadataProvider<Series, Ser
                 await TmdbPeopleLocalization.AddLocalizedPeople(
                     tvDetails.Credits,
                     result,
-                    _httpClientFactory,
+                    _httpClients,
                     _logger,
-                    cancellationToken);
+                    cancellationToken).ConfigureAwait(false);
             }
 
             result.Item.SetProviderId("Tmdb", tmdbId.Value.ToString(CultureInfo.InvariantCulture));
@@ -447,29 +483,6 @@ public partial class RussianSeriesProvider : IRemoteMetadataProvider<Series, Ser
         }
     }
 
-    private HttpClientHandler CreateProxyHandler(Configuration.PluginConfiguration config)
-    {
-        var handler = new HttpClientHandler();
-
-        if (!string.IsNullOrEmpty(config.ProxyUrl))
-        {
-            var uri = new UriBuilder(config.ProxyUrl);
-            if (uri.Scheme == "http" || uri.Scheme == "https")
-            {
-                var webProxy = new WebProxy(config.ProxyUrl);
-                if (!string.IsNullOrEmpty(config.ProxyUsername))
-                {
-                    webProxy.Credentials = new NetworkCredential(config.ProxyUsername, config.ProxyPassword);
-                }
-                handler.Proxy = webProxy;
-                handler.UseProxy = true;
-                _logger.LogInformation("RussianMetadata (Series): Using proxy {Proxy}", config.ProxyUrl);
-            }
-        }
-
-        return handler;
-    }
-
     // ───── IMDb ID extraction ─────
 
     private string? ExtractImdbId(SeriesInfo info)
@@ -495,12 +508,12 @@ public partial class RussianSeriesProvider : IRemoteMetadataProvider<Series, Ser
     }
 
     /// <summary>
-    /// Escape characters unsafe for SPARQL string literals (backslash, double-quote).
+    /// Escape characters unsafe for SPARQL string literals (backslash, double-quote, CR, LF).
     /// Does NOT URL-encode – the SPARQL query is URL-encoded once at the HTTP layer.
     /// </summary>
-    private static string EscapeSparqlString(string s)
+    internal static string EscapeSparqlString(string? s)
     {
-        return s.Replace("\\", "\\\\").Replace("\"", "\\\"");
+        return RussianMovieProvider.EscapeSparqlString(s);
     }
 
     /// <summary>
@@ -531,16 +544,13 @@ public partial class RussianSeriesProvider : IRemoteMetadataProvider<Series, Ser
 
     private async Task<WikidataEntity?> FetchWikidataEntityByImdbId(string imdbId, CancellationToken cancellationToken)
     {
-        // Use raw HttpClient to avoid any IHttpClientFactory issues
-        using var httpClient = _httpClientFactory.CreateClient("RussianMetadata");
-        httpClient.DefaultRequestHeaders.TryAddWithoutValidation("Accept", "application/json");
-        httpClient.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "Jellyfin-RussianMetadata/1.0");
-        httpClient.Timeout = TimeSpan.FromSeconds(30);
+        var httpClient = _httpClients.GetDirectClient();
 
         // Fetch both RU and EN labels/descriptions in one query
+        var safeImdbId = EscapeSparqlString(imdbId);
         var sparqlQuery = $@"
 SELECT ?item ?ruLabel ?enLabel ?ruDescription ?enDescription WHERE {{
-  ?item wdt:P345 ""{imdbId}"".
+  ?item wdt:P345 ""{safeImdbId}"".
   OPTIONAL {{ ?item rdfs:label ?ruLabel. FILTER(LANG(?ruLabel) = ""ru"") }}
   OPTIONAL {{ ?item rdfs:label ?enLabel. FILTER(LANG(?enLabel) = ""en"") }}
   OPTIONAL {{ ?item schema:description ?ruDescription. FILTER(LANG(?ruDescription) = ""ru"") }}
@@ -553,14 +563,20 @@ LIMIT 1";
 
         try
         {
-            using var response = await httpClient.GetAsync(url, cancellationToken);
+            using var request = new HttpRequestMessage(HttpMethod.Get, url);
+            request.Headers.TryAddWithoutValidation("Accept", "application/json");
+            request.Headers.TryAddWithoutValidation("User-Agent", "Jellyfin-RussianMetadata/1.0");
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeoutCts.CancelAfter(WikidataTimeout);
+
+            using var response = await httpClient.SendAsync(request, timeoutCts.Token).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
                 _logger.LogWarning("RussianMetadata (Series): Wikidata HTTP {Status} for {ImdbId}", (int)response.StatusCode, imdbId);
                 return null;
             }
 
-            var json = await response.Content.ReadAsStringAsync(cancellationToken);
+            var json = await response.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
             var sparqlResult = JsonSerializer.Deserialize<SparqlResult>(json, JsonOptions.Default);
             var binding = sparqlResult?.Results?.Bindings?.Count > 0 ? sparqlResult.Results.Bindings[0] : null;
 
@@ -605,17 +621,13 @@ LIMIT 1";
         {
             try
             {
-                var handler = CreateProxyHandler(config);
-                using var httpClient = new HttpClient(handler, disposeHandler: true);
-                httpClient.Timeout = TimeSpan.FromSeconds(5);
-
                 var query = Uri.EscapeDataString(searchInfo.Name);
                 var searchUrl = $"{TmdbApiBase}/search/tv?api_key={Uri.EscapeDataString(tmdbApiKey)}&language=ru-RU&query={query}";
 
-                using var response = await httpClient.GetAsync(searchUrl, cancellationToken);
+                using var response = await _httpClients.SendTmdbGetAsync(config, searchUrl, TmdbTimeout, _logger, cancellationToken).ConfigureAwait(false);
                 if (response.IsSuccessStatusCode)
                 {
-                    var json = await response.Content.ReadAsStringAsync(cancellationToken);
+                    var json = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
                     var searchResult = JsonSerializer.Deserialize<SeriesTmdbTvSearchResponse>(json, JsonOptions.Default);
                     if (searchResult?.Results != null)
                     {
@@ -645,9 +657,7 @@ LIMIT 1";
         // Fallback: Wikidata search for TV series (Q15416 = television series)
         try
         {
-            using var httpClient = _httpClientFactory.CreateClient("RussianMetadata");
-            httpClient.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "Jellyfin-RussianMetadata/1.0");
-            httpClient.Timeout = TimeSpan.FromSeconds(5);
+            var httpClient = _httpClients.GetDirectClient();
 
             var safeName = EscapeSparqlString(searchInfo.Name);
             var sparqlQuery = $@"
@@ -660,10 +670,16 @@ SELECT ?item ?itemLabel ?description WHERE {{
 LIMIT 10";
             var url = $"{WikidataSparqlEndpoint}?format=json&query={Uri.EscapeDataString(sparqlQuery)}";
 
-            using var response = await httpClient.GetAsync(url, cancellationToken);
+            using var request = new HttpRequestMessage(HttpMethod.Get, url);
+            request.Headers.TryAddWithoutValidation("Accept", "application/json");
+            request.Headers.TryAddWithoutValidation("User-Agent", "Jellyfin-RussianMetadata/1.0");
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeoutCts.CancelAfter(WikidataSearchTimeout);
+
+            using var response = await httpClient.SendAsync(request, timeoutCts.Token).ConfigureAwait(false);
             if (response.IsSuccessStatusCode)
             {
-                var json = await response.Content.ReadAsStringAsync(cancellationToken);
+                var json = await response.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
                 var sparqlResult = JsonSerializer.Deserialize<SparqlResult>(json, JsonOptions.Default);
                 if (sparqlResult?.Results?.Bindings != null)
                 {
@@ -690,17 +706,11 @@ LIMIT 10";
 
     public Task<HttpResponseMessage> GetImageResponse(string url, CancellationToken cancellationToken)
     {
-        var httpClient = _httpClientFactory.CreateClient("RussianMetadata");
-        return httpClient.GetAsync(url, cancellationToken);
+        return _httpClients.GetDirectClient().GetAsync(url, cancellationToken);
     }
 }
 
 // ───── TMDB JSON models for TV ─────
-
-internal class SeriesTmdbTvRef
-{
-    public int Id { get; set; }
-}
 
 internal class SeriesTmdbTvDetails
 {

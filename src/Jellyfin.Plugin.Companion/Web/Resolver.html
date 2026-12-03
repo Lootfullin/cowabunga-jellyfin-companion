@@ -342,6 +342,9 @@
                     page.querySelector('#EnableResolutionLogs').checked = config.EnableResolutionLogs;
                     page.querySelector('#EnableRejectionLogs').checked = config.EnableRejectionLogs;
                     Dashboard.hideLoadingMsg();
+                }).catch(function () {
+                    Dashboard.hideLoadingMsg();
+                    Dashboard.alert(t.requestFailed);
                 });
                 loadHistory();
             });
@@ -373,7 +376,10 @@
                     config.EnableResolutionLogs = page.querySelector('#EnableResolutionLogs').checked;
                     config.EnableRejectionLogs = page.querySelector('#EnableRejectionLogs').checked;
                     return ApiClient.updatePluginConfiguration(pluginId, config);
-                }).then(Dashboard.processPluginConfigurationUpdateResult);
+                }).then(Dashboard.processPluginConfigurationUpdateResult).catch(function () {
+                    Dashboard.hideLoadingMsg();
+                    Dashboard.alert(t.requestFailed);
+                });
                 return false;
             });
 
@@ -409,7 +415,9 @@
 
             page.querySelector('#RefreshHistoryButton').addEventListener('click', loadHistory);
             page.querySelector('#ClearHistoryButton').addEventListener('click', function () {
-                apiRequest('SmartResolver/History', { type: 'DELETE' }).then(loadHistory);
+                apiRequest('SmartResolver/History', { type: 'DELETE' }).then(loadHistory).catch(function () {
+                    page.querySelector('#HistoryList').textContent = t.requestFailed;
+                });
             });
         }());
     </script>

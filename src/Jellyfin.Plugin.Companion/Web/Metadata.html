@@ -4,14 +4,14 @@
     <title>Choose your Meta!</title>
 </head>
 <body>
-    <div id="configPage" data-role="page" class="page type-interior pluginConfigurationPage configPage" data-require="emby-input,emby-button,emby-checkbox,emby-select">
+    <div id="CowabungaMetadataPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-checkbox,emby-select">
         <div data-role="content">
             <div class="content-primary">
                 <p><a is="emby-link" href="#/configurationpage?name=CowabungaCompanion">← Cowabunga Jellyfin Companion</a></p>
                 <h2>Choose your Meta!</h2>
                 <p>Выбирайте язык текстовых метаданных и изображений отдельно для российских и зарубежных фильмов.</p>
 
-                <form class="configForm">
+                <form id="CowabungaMetadataForm">
                     <h3>TMDB</h3>
                     <p>Используется API-ключ встроенного загрузчика TheMovieDB в Jellyfin. Отдельно регистрироваться на TMDB не нужно.</p>
                     <label for="TmdbApiKey">Собственный TMDB API Key (необязательно):</label>
@@ -151,91 +151,117 @@
 
                     <br/>
                     <button is="emby-button" type="submit" class="raised button-submit block">
-                        <span>Save</span>
+                        <span>Сохранить</span>
                     </button>
                 </form>
             </div>
         </div>
 
         <script type="text/javascript">
-            var PluginConfig = {
-                pluginId: "0a281de0-d3c8-43ef-bf2d-5fac17fbb8c6"
-            };
-            var loadedArtworkPreferences = null;
+            (function () {
+                'use strict';
 
-            function artworkPreference(value, fallback) {
-                var values = {
-                    RussianFirst: '0',
-                    EnglishFirst: '1',
-                    Disabled: '2'
-                };
-                if (value === null || value === undefined || value === '') {
-                    return fallback;
+                var pluginId = '0a281de0-d3c8-43ef-bf2d-5fac17fbb8c6';
+                var page = document.querySelector('#CowabungaMetadataPage');
+                var form = page.querySelector('#CowabungaMetadataForm');
+                var loadedArtworkPreferences = null;
+
+                function field(id) {
+                    return page.querySelector('#' + id);
                 }
 
-                if (/^[0-2]$/.test(String(value))) {
-                    return String(value);
+                function artworkPreference(value, fallback) {
+                    var values = {
+                        RussianFirst: '0',
+                        EnglishFirst: '1',
+                        Disabled: '2'
+                    };
+                    if (value === null || value === undefined || value === '') {
+                        return fallback;
+                    }
+
+                    if (/^[0-2]$/.test(String(value))) {
+                        return String(value);
+                    }
+
+                    return values[value] || fallback;
                 }
 
-                return values[value] || fallback;
-            }
+                function currentArtworkPreferences() {
+                    return {
+                        foreignPoster: field('ForeignMoviePosterPreference').value,
+                        foreignLogo: field('ForeignMovieLogoPreference').value,
+                        russianPoster: field('RussianMoviePosterPreference').value,
+                        russianLogo: field('RussianMovieLogoPreference').value,
+                        collectionPoster: field('CollectionPosterPreference').value,
+                        collectionLogo: field('CollectionLogoPreference').value
+                    };
+                }
 
-            function currentArtworkPreferences() {
-                return {
-                    foreignPoster: document.getElementById('ForeignMoviePosterPreference').value,
-                    foreignLogo: document.getElementById('ForeignMovieLogoPreference').value,
-                    russianPoster: document.getElementById('RussianMoviePosterPreference').value,
-                    russianLogo: document.getElementById('RussianMovieLogoPreference').value,
-                    collectionPoster: document.getElementById('CollectionPosterPreference').value,
-                    collectionLogo: document.getElementById('CollectionLogoPreference').value
-                };
-            }
+                function refreshStatus() {
+                    return ApiClient.ajax({
+                        url: ApiClient.getUrl('ChooseYourMeta/Status'),
+                        type: 'GET',
+                        dataType: 'json'
+                    }).then(function (status) {
+                        var builtIn = status.jellyfinTmdbAvailable === true || status.JellyfinTmdbAvailable === true;
+                        var custom = status.customTmdbKeyConfigured === true || status.CustomTmdbKeyConfigured === true;
+                        if (builtIn && custom) {
+                            field('TmdbIntegrationStatus').textContent =
+                                'Встроенная интеграция TMDB найдена; используется указанный собственный ключ.';
+                        } else if (builtIn) {
+                            field('TmdbIntegrationStatus').textContent =
+                                'Встроенная интеграция TMDB найдена.';
+                        } else if (custom) {
+                            field('TmdbIntegrationStatus').textContent =
+                                'Встроенная интеграция TMDB не найдена; используется собственный ключ.';
+                        } else {
+                            field('TmdbIntegrationStatus').textContent =
+                                'Встроенная интеграция TMDB не найдена. Укажите собственный ключ.';
+                        }
 
-            document.querySelector('.configPage')
-                .addEventListener('pageshow', function () {
+                        var fanartAvailable = status.jellyfinFanartAvailable === true || status.JellyfinFanartAvailable === true;
+                        field('FanartIntegrationStatus').textContent = fanartAvailable
+                            ? 'Официальный плагин Fanart найден — логотипы коллекций доступны.'
+                            : 'Плагин Fanart не найден. Установите его из каталога Jellyfin для логотипов коллекций.';
+                    }).catch(function () {
+                        field('TmdbIntegrationStatus').textContent =
+                            'Не удалось проверить встроенную интеграцию TMDB.';
+                        field('FanartIntegrationStatus').textContent =
+                            'Не удалось проверить плагин Fanart.';
+                    });
+                }
+
+                page.addEventListener('pageshow', function () {
                     Dashboard.showLoadingMsg();
-                    ApiClient.getPluginConfiguration(PluginConfig.pluginId).then(function (config) {
-                        document.getElementById('TmdbApiKey').value = config.TmdbApiKey || '';
-                        document.getElementById('ProxyUrl').value = config.ProxyUrl || '';
-                        document.getElementById('ProxyUsername').value = config.ProxyUsername || '';
-                        document.getElementById('ProxyPassword').value = config.ProxyPassword || '';
-                        document.getElementById('EnableRussianTitles').checked = config.EnableRussianTitles !== false;
-                        document.getElementById('EnableRussianOverviews').checked = config.EnableRussianOverviews !== false;
-                        document.getElementById('EnableRussianTaglines').checked = config.EnableRussianTaglines !== false;
-                        document.getElementById('EnableRussianGenres').checked = config.EnableRussianGenres !== false;
-                        document.getElementById('EnableRussianPeople').checked = config.EnableRussianPeople !== false;
-                        document.getElementById('ForeignMoviePosterPreference').value = artworkPreference(config.ForeignMoviePosterPreference, '1');
-                        document.getElementById('ForeignMovieLogoPreference').value = artworkPreference(config.ForeignMovieLogoPreference, '1');
-                        document.getElementById('RussianMoviePosterPreference').value = artworkPreference(config.RussianMoviePosterPreference, '0');
-                        document.getElementById('RussianMovieLogoPreference').value = artworkPreference(config.RussianMovieLogoPreference, '0');
-                        document.getElementById('CollectionPosterPreference').value = artworkPreference(config.CollectionPosterPreference, '1');
-                        document.getElementById('CollectionLogoPreference').value = artworkPreference(config.CollectionLogoPreference, '1');
+                    ApiClient.getPluginConfiguration(pluginId).then(function (config) {
+                        field('TmdbApiKey').value = config.TmdbApiKey || '';
+                        field('ProxyUrl').value = config.ProxyUrl || '';
+                        field('ProxyUsername').value = config.ProxyUsername || '';
+                        field('ProxyPassword').value = config.ProxyPassword || '';
+                        field('EnableRussianTitles').checked = config.EnableRussianTitles !== false;
+                        field('EnableRussianOverviews').checked = config.EnableRussianOverviews !== false;
+                        field('EnableRussianTaglines').checked = config.EnableRussianTaglines !== false;
+                        field('EnableRussianGenres').checked = config.EnableRussianGenres !== false;
+                        field('EnableRussianPeople').checked = config.EnableRussianPeople !== false;
+                        field('ForeignMoviePosterPreference').value = artworkPreference(config.ForeignMoviePosterPreference, '1');
+                        field('ForeignMovieLogoPreference').value = artworkPreference(config.ForeignMovieLogoPreference, '1');
+                        field('RussianMoviePosterPreference').value = artworkPreference(config.RussianMoviePosterPreference, '0');
+                        field('RussianMovieLogoPreference').value = artworkPreference(config.RussianMovieLogoPreference, '0');
+                        field('CollectionPosterPreference').value = artworkPreference(config.CollectionPosterPreference, '1');
+                        field('CollectionLogoPreference').value = artworkPreference(config.CollectionLogoPreference, '1');
                         loadedArtworkPreferences = currentArtworkPreferences();
-                        ApiClient.ajax({
-                            url: ApiClient.getUrl('ChooseYourMeta/Status'),
-                            type: 'GET',
-                            dataType: 'json'
-                        }).then(function (status) {
-                            var available = status.jellyfinTmdbAvailable === true || status.JellyfinTmdbAvailable === true;
-                            document.getElementById('TmdbIntegrationStatus').textContent = available
-                                ? 'Встроенная интеграция TMDB найдена.'
-                                : 'Встроенная интеграция TMDB не найдена. Укажите собственный ключ.';
-                            var fanartAvailable = status.jellyfinFanartAvailable === true || status.JellyfinFanartAvailable === true;
-                            document.getElementById('FanartIntegrationStatus').textContent = fanartAvailable
-                                ? 'Официальный плагин Fanart найден — логотипы коллекций доступны.'
-                                : 'Плагин Fanart не найден. Установите его из каталога Jellyfin для логотипов коллекций.';
-                        }).catch(function () {
-                            document.getElementById('TmdbIntegrationStatus').textContent =
-                                'Не удалось проверить встроенную интеграцию TMDB.';
-                            document.getElementById('FanartIntegrationStatus').textContent =
-                                'Не удалось проверить плагин Fanart.';
-                        });
+                        refreshStatus();
+                        Dashboard.hideLoadingMsg();
+                    }).catch(function () {
+                        field('TmdbIntegrationStatus').textContent =
+                            'Не удалось загрузить настройки Choose your Meta.';
                         Dashboard.hideLoadingMsg();
                     });
                 });
 
-            document.querySelector('.configForm')
-                .addEventListener('submit', function (e) {
+                form.addEventListener('submit', function (e) {
+                    e.preventDefault();
                     Dashboard.showLoadingMsg();
 
                     var selectedArtworkPreferences = currentArtworkPreferences();
@@ -252,131 +278,133 @@
                             && loadedArtworkPreferences.collectionLogo !== selectedArtworkPreferences.collectionLogo
                     };
 
-                    ApiClient.getPluginConfiguration(PluginConfig.pluginId).then(function (config) {
-                        config.TmdbApiKey = document.getElementById('TmdbApiKey').value;
-                        config.ProxyUrl = document.getElementById('ProxyUrl').value;
-                        config.ProxyUsername = document.getElementById('ProxyUsername').value;
-                        config.ProxyPassword = document.getElementById('ProxyPassword').value;
-                        config.EnableRussianTitles = document.getElementById('EnableRussianTitles').checked;
-                        config.EnableRussianOverviews = document.getElementById('EnableRussianOverviews').checked;
-                        config.EnableRussianTaglines = document.getElementById('EnableRussianTaglines').checked;
-                        config.EnableRussianGenres = document.getElementById('EnableRussianGenres').checked;
-                        config.EnableRussianPeople = document.getElementById('EnableRussianPeople').checked;
-                        config.ForeignMoviePosterPreference = parseInt(document.getElementById('ForeignMoviePosterPreference').value, 10);
-                        config.ForeignMovieLogoPreference = parseInt(document.getElementById('ForeignMovieLogoPreference').value, 10);
-                        config.RussianMoviePosterPreference = parseInt(document.getElementById('RussianMoviePosterPreference').value, 10);
-                        config.RussianMovieLogoPreference = parseInt(document.getElementById('RussianMovieLogoPreference').value, 10);
-                        config.CollectionPosterPreference = parseInt(document.getElementById('CollectionPosterPreference').value, 10);
-                        config.CollectionLogoPreference = parseInt(document.getElementById('CollectionLogoPreference').value, 10);
+                    ApiClient.getPluginConfiguration(pluginId).then(function (config) {
+                        config.TmdbApiKey = field('TmdbApiKey').value;
+                        config.ProxyUrl = field('ProxyUrl').value;
+                        config.ProxyUsername = field('ProxyUsername').value;
+                        config.ProxyPassword = field('ProxyPassword').value;
+                        config.EnableRussianTitles = field('EnableRussianTitles').checked;
+                        config.EnableRussianOverviews = field('EnableRussianOverviews').checked;
+                        config.EnableRussianTaglines = field('EnableRussianTaglines').checked;
+                        config.EnableRussianGenres = field('EnableRussianGenres').checked;
+                        config.EnableRussianPeople = field('EnableRussianPeople').checked;
+                        config.ForeignMoviePosterPreference = parseInt(field('ForeignMoviePosterPreference').value, 10);
+                        config.ForeignMovieLogoPreference = parseInt(field('ForeignMovieLogoPreference').value, 10);
+                        config.RussianMoviePosterPreference = parseInt(field('RussianMoviePosterPreference').value, 10);
+                        config.RussianMovieLogoPreference = parseInt(field('RussianMovieLogoPreference').value, 10);
+                        config.CollectionPosterPreference = parseInt(field('CollectionPosterPreference').value, 10);
+                        config.CollectionLogoPreference = parseInt(field('CollectionLogoPreference').value, 10);
 
-                        ApiClient.updatePluginConfiguration(PluginConfig.pluginId, config).then(function (result) {
+                        return ApiClient.updatePluginConfiguration(pluginId, config).then(function (result) {
                             var changed = refreshRequest.MoviePosters
                                 || refreshRequest.MovieLogos
                                 || refreshRequest.CollectionPosters
                                 || refreshRequest.CollectionLogos;
                             if (!changed) {
+                                refreshStatus();
                                 Dashboard.processPluginConfigurationUpdateResult(result);
                                 return;
                             }
 
-                            ApiClient.ajax({
+                            return ApiClient.ajax({
                                 url: ApiClient.getUrl('ChooseYourMeta/RefreshArtworkPreferences'),
                                 type: 'POST',
                                 contentType: 'application/json',
                                 data: JSON.stringify(refreshRequest)
                             }).then(function () {
                                 loadedArtworkPreferences = selectedArtworkPreferences;
+                                refreshStatus();
                                 Dashboard.processPluginConfigurationUpdateResult(result);
                             }).catch(function () {
                                 Dashboard.hideLoadingMsg();
                             });
                         });
+                    }).catch(function () {
+                        Dashboard.hideLoadingMsg();
                     });
 
-                    e.preventDefault();
                     return false;
                 });
 
-            function auditValue(item, key) {
-                return item[key] ?? item[key[0].toUpperCase() + key.slice(1)];
-            }
+                function auditValue(item, key) {
+                    return item[key] ?? item[key[0].toUpperCase() + key.slice(1)];
+                }
 
-            function showMovieYearMismatch(list, mismatch) {
-                var row = document.createElement('li');
-                var summary = document.createElement('p');
-                var file = auditValue(mismatch, 'fileName');
-                var year = auditValue(mismatch, 'fileYear');
-                var imdb = auditValue(mismatch, 'imdbId');
-                summary.textContent = file + ': в имени ' + year + ', в Jellyfin '
-                    + auditValue(mismatch, 'savedYear') + ' (TMDb ' + auditValue(mismatch, 'tmdbId')
-                    + (imdb ? ', IMDb ' + imdb : '') + ')';
-                row.appendChild(summary);
+                function showMovieYearMismatch(list, mismatch) {
+                    var row = document.createElement('li');
+                    var summary = document.createElement('p');
+                    var file = auditValue(mismatch, 'fileName');
+                    var year = auditValue(mismatch, 'fileYear');
+                    var imdb = auditValue(mismatch, 'imdbId');
+                    summary.textContent = file + ': в имени ' + year + ', в Jellyfin '
+                        + auditValue(mismatch, 'savedYear') + ' (TMDb ' + auditValue(mismatch, 'tmdbId')
+                        + (imdb ? ', IMDb ' + imdb : '') + ')';
+                    row.appendChild(summary);
 
-                var button = document.createElement('button');
-                button.type = 'button';
-                button.className = 'raised';
-                button.textContent = 'Найти кандидатов';
-                row.appendChild(button);
-                var candidates = document.createElement('p');
-                candidates.setAttribute('role', 'status');
-                row.appendChild(candidates);
-                button.addEventListener('click', async function () {
+                    var button = document.createElement('button');
+                    button.type = 'button';
+                    button.className = 'raised';
+                    button.textContent = 'Найти кандидатов';
+                    row.appendChild(button);
+                    var candidates = document.createElement('p');
+                    candidates.setAttribute('role', 'status');
+                    row.appendChild(candidates);
+                    button.addEventListener('click', async function () {
+                        button.disabled = true;
+                        candidates.textContent = 'Поиск в TMDb…';
+                        try {
+                            var id = encodeURIComponent(auditValue(mismatch, 'itemId'));
+                            var results = await ApiClient.ajax({
+                                url: ApiClient.getUrl('ChooseYourMeta/MovieYearAudit/' + id + '/Candidates'),
+                                type: 'GET',
+                                dataType: 'json'
+                            });
+                            candidates.textContent = results.length
+                                ? results.map(function (movie) {
+                                    var ids = auditValue(movie, 'providerIds') || {};
+                                    return auditValue(movie, 'name') + ' (' + auditValue(movie, 'productionYear')
+                                        + ', TMDb ' + (ids.Tmdb || ids.tmdb) + ')';
+                                }).join('; ')
+                                : 'TMDb не вернул кандидатов с близким годом.';
+                        } catch {
+                            candidates.textContent = 'Не удалось получить кандидатов. Проверьте доступ к TMDb и повторите.';
+                        } finally {
+                            button.disabled = false;
+                        }
+                    });
+                    list.appendChild(row);
+                }
+
+                field('CheckMovieYears').addEventListener('click', async function () {
+                    var button = this;
+                    var status = field('MovieYearAuditStatus');
+                    var list = field('MovieYearAuditResults');
                     button.disabled = true;
-                    candidates.textContent = 'Поиск в TMDb…';
+                    list.replaceChildren();
+                    status.textContent = 'Проверяю медиатеки…';
                     try {
-                        var id = encodeURIComponent(auditValue(mismatch, 'itemId'));
-                        var results = await ApiClient.ajax({
-                            url: ApiClient.getUrl('ChooseYourMeta/MovieYearAudit/' + id + '/Candidates'),
+                        var result = await ApiClient.ajax({
+                            url: ApiClient.getUrl('ChooseYourMeta/MovieYearAudit'),
                             type: 'GET',
                             dataType: 'json'
                         });
-                        candidates.textContent = results.length
-                            ? results.map(function (movie) {
-                                var ids = auditValue(movie, 'providerIds') || {};
-                                return auditValue(movie, 'name') + ' (' + auditValue(movie, 'productionYear')
-                                    + ', TMDb ' + (ids.Tmdb || ids.tmdb) + ')';
-                            }).join('; ')
-                            : 'TMDb не вернул кандидатов с близким годом.';
+                        if (!auditValue(result, 'enabled')) {
+                            status.textContent = 'Модуль метаданных выключен.';
+                            return;
+                        }
+                        var mismatches = auditValue(result, 'mismatches') || [];
+                        status.textContent = 'Просмотрено фильмов: ' + auditValue(result, 'moviesChecked')
+                            + '. Расхождений: ' + mismatches.length + '.';
+                        mismatches.forEach(function (mismatch) { showMovieYearMismatch(list, mismatch); });
                     } catch {
-                        candidates.textContent = 'Не удалось получить кандидатов. Проверьте доступ к TMDb и повторите.';
+                        status.textContent = 'Не удалось проверить годы фильмов.';
                     } finally {
                         button.disabled = false;
                     }
                 });
-                list.appendChild(row);
-            }
 
-            document.getElementById('CheckMovieYears').addEventListener('click', async function () {
-                var button = this;
-                var status = document.getElementById('MovieYearAuditStatus');
-                var list = document.getElementById('MovieYearAuditResults');
-                button.disabled = true;
-                list.replaceChildren();
-                status.textContent = 'Проверяю медиатеки…';
-                try {
-                    var result = await ApiClient.ajax({
-                        url: ApiClient.getUrl('ChooseYourMeta/MovieYearAudit'),
-                        type: 'GET',
-                        dataType: 'json'
-                    });
-                    if (!auditValue(result, 'enabled')) {
-                        status.textContent = 'Модуль метаданных выключен.';
-                        return;
-                    }
-                    var mismatches = auditValue(result, 'mismatches') || [];
-                    status.textContent = 'Просмотрено фильмов: ' + auditValue(result, 'moviesChecked')
-                        + '. Расхождений: ' + mismatches.length + '.';
-                    mismatches.forEach(function (mismatch) { showMovieYearMismatch(list, mismatch); });
-                } catch {
-                    status.textContent = 'Не удалось проверить годы фильмов.';
-                } finally {
-                    button.disabled = false;
-                }
-            });
-
-            document.getElementById('ConfigureLibraries')
-                .addEventListener('click', function () {
-                    var resultElement = document.getElementById('ConfigureLibrariesResult');
+                field('ConfigureLibraries').addEventListener('click', function () {
+                    var resultElement = field('ConfigureLibrariesResult');
                     Dashboard.showLoadingMsg();
                     ApiClient.ajax({
                         url: ApiClient.getUrl('ChooseYourMeta/ConfigureLibraries'),
@@ -393,6 +421,7 @@
                         Dashboard.hideLoadingMsg();
                     });
                 });
+            })();
         </script>
     </div>
 </body>

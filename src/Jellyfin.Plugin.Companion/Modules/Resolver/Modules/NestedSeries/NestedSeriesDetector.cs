@@ -87,46 +87,96 @@ public sealed partial class NestedSeriesDetector
                 "The outer folder contains more than one eligible nested directory.");
         }
 
-        if (directories.Length != 1)
+        string innerPath;
+        SeriesEvidenceResult evidenceResult;
+        if (directories.Length == 1)
         {
-            return ResolverDecision.Reject(
-                outerPath,
-                ResolverReasonCode.MultipleEligibleChildren,
-                "Automatic selection is unsafe when multiple nested directories exist.");
-        }
+            innerPath = directories[0].FullName;
+            if (!Directory.Exists(innerPath))
+            {
+                return ResolverDecision.Reject(
+                    outerPath,
+                    ResolverReasonCode.FilesystemUnavailable,
+                    "The nested directory does not exist or is unavailable.");
+            }
 
-        var innerPath = directories[0].FullName;
-        if (!Directory.Exists(innerPath))
-        {
-            return ResolverDecision.Reject(
-                outerPath,
-                ResolverReasonCode.FilesystemUnavailable,
-                "The nested directory does not exist or is unavailable.");
-        }
+            if (!PathSafety.IsDirectSafeChild(outerPath, innerPath))
+            {
+                return ResolverDecision.Reject(
+                    outerPath,
+                    ResolverReasonCode.PathLoopDetected,
+                    "The nested path is not a safe direct child of the outer folder.");
+            }
 
-        if (!PathSafety.IsDirectSafeChild(outerPath, innerPath))
-        {
-            return ResolverDecision.Reject(
-                outerPath,
-                ResolverReasonCode.PathLoopDetected,
-                "The nested path is not a safe direct child of the outer folder.");
-        }
+            evidenceResult = _evidenceDetector.Detect(innerPath);
+            if (evidenceResult.FilesystemUnavailable)
+            {
+                return ResolverDecision.Reject(
+                    outerPath,
+                    ResolverReasonCode.FilesystemUnavailable,
+                    "The nested directory could not be inspected.");
+            }
 
-        var evidenceResult = _evidenceDetector.Detect(innerPath);
-        if (evidenceResult.FilesystemUnavailable)
-        {
-            return ResolverDecision.Reject(
-                outerPath,
-                ResolverReasonCode.FilesystemUnavailable,
-                "The nested directory could not be inspected.");
+            if (evidenceResult.Evidence.Count == 0)
+            {
+                return ResolverDecision.Reject(
+                    outerPath,
+                    ResolverReasonCode.ChildHasNoSeriesEvidence,
+                    "The nested directory has no strong series evidence.");
+            }
         }
-
-        if (evidenceResult.Evidence.Count == 0)
+        else
         {
-            return ResolverDecision.Reject(
-                outerPath,
-                ResolverReasonCode.ChildHasNoSeriesEvidence,
-                "The nested directory has no strong series evidence.");
+            var matched = new List<(string Path, SeriesEvidenceResult Evidence)>();
+            var sawUnavailable = false;
+            foreach (var directory in directories)
+            {
+                var candidatePath = directory.FullName;
+                if (!Directory.Exists(candidatePath))
+                {
+                    sawUnavailable = true;
+                    continue;
+                }
+
+                if (!PathSafety.IsDirectSafeChild(outerPath, candidatePath))
+                {
+                    continue;
+                }
+
+                var candidateEvidence = _evidenceDetector.Detect(candidatePath);
+                if (candidateEvidence.FilesystemUnavailable)
+                {
+                    sawUnavailable = true;
+                    continue;
+                }
+
+                if (candidateEvidence.Evidence.Count > 0)
+                {
+                    matched.Add((candidatePath, candidateEvidence));
+                }
+            }
+
+            if (matched.Count > 1)
+            {
+                return ResolverDecision.Reject(
+                    outerPath,
+                    ResolverReasonCode.MultipleEligibleChildren,
+                    "Automatic selection is unsafe when multiple nested directories contain series evidence.");
+            }
+
+            if (matched.Count == 0)
+            {
+                return ResolverDecision.Reject(
+                    outerPath,
+                    sawUnavailable
+                        ? ResolverReasonCode.FilesystemUnavailable
+                        : ResolverReasonCode.ChildHasNoSeriesEvidence,
+                    sawUnavailable
+                        ? "The nested directories could not be inspected."
+                        : "None of the nested directories have strong series evidence.");
+            }
+
+            (innerPath, evidenceResult) = matched[0];
         }
 
         var innerName = Path.GetFileName(innerPath);
@@ -170,6 +220,6 @@ public sealed partial class NestedSeriesDetector
                 : null;
     }
 
-    [GeneratedRegex(@"(?<year>19\d{2}|20\d{2})", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"(?<!\d)(?<!tmdbid-)(?<!tvdbid-)(?<year>19\d{2}|20\d{2})(?!\d)(?![pPiIxX])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex YearRegex();
 }
