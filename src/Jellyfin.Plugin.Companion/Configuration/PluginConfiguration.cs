@@ -76,6 +76,13 @@ public sealed class PluginConfiguration : BasePluginConfiguration
     public string ProxyUsername { get; set; } = "";
     public string ProxyPassword { get; set; } = "";
     public int ArtworkRefreshSchemaVersion { get; set; }
+    public bool EnableTvApi { get; set; } = true;
+    public List<TvPathMapping> TvPathMappings { get; set; } = [];
+}
+public sealed class TvPathMapping
+{
+    public string ServerPrefix { get; set; } = string.Empty;
+    public string ClientPrefix { get; set; } = string.Empty;
 }
 public sealed class LibraryRule
 {

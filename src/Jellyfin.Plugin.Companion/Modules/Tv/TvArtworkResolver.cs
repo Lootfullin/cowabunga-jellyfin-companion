@@ -1,0 +1,263 @@
+using Jellyfin.Plugin.CustomArtwork;
+using MediaBrowser.Controller.Drawing;
+using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Entities.TV;
+using MediaBrowser.Controller.Library;
+using MediaBrowser.Model.Entities;
+
+namespace Jellyfin.Plugin.Companion.Modules.Tv;
+
+public sealed class TvArtworkResolver
+{
+    internal static readonly string[] PosterPreviewPriority =
+    [
+        "poster_big",
+        "poster_full",
+        "poster_mid",
+        "poster_small",
+    ];
+
+    internal static readonly string[] LogoPreviewPriority =
+    [
+        "logo_mid",
+        "logo_full",
+        "logo_small",
+    ];
+
+    private readonly ArtworkIndex _artworkIndex;
+    private readonly IImageProcessor? _imageProcessor;
+    private readonly ILibraryManager? _libraryManager;
+
+    public TvArtworkResolver(
+        ArtworkIndex artworkIndex,
+        IImageProcessor? imageProcessor = null,
+        ILibraryManager? libraryManager = null)
+    {
+        _artworkIndex = artworkIndex;
+        _imageProcessor = imageProcessor;
+        _libraryManager = libraryManager;
+    }
+
+    public TvArtInfo Resolve(BaseItem item, Series? parentSeries = null, Season? parentSeason = null)
+    {
+        if (item is Episode episode)
+        {
+            var season = parentSeason ?? ResolveParentSeason(episode);
+            var series = parentSeries ?? ResolveParentSeries(episode, season);
+            var poster = (season is not null ? ResolvePoster(season) : null)
+                ?? (series is not null ? ResolvePoster(series) : null);
+            var logo = series is not null ? ResolveLogo(series) : null;
+            var fanart = ResolveBackdrop(episode)
+                ?? (series is not null ? ResolveBackdrop(series) : null);
+            var thumb = ResolveJellyfinImageUrl(episode, ImageType.Primary, 1280);
+
+            return new TvArtInfo
+            {
+                Poster = poster,
+                Logo = logo,
+                Fanart = fanart,
+                Thumb = thumb,
+            };
+        }
+
+        if (item is Season seasonItem)
+        {
+            var series = parentSeries ?? ResolveParentSeries(seasonItem);
+            return new TvArtInfo
+            {
+                Poster = ResolvePoster(seasonItem) ?? (series is not null ? ResolvePoster(series) : null),
+                Logo = ResolveLogo(seasonItem) ?? (series is not null ? ResolveLogo(series) : null),
+                Fanart = ResolveBackdrop(seasonItem) ?? (series is not null ? ResolveBackdrop(series) : null),
+                Thumb = ResolveJellyfinImageUrl(seasonItem, ImageType.Thumb, 1280),
+            };
+        }
+
+        return new TvArtInfo
+        {
+            Poster = ResolvePoster(item),
+            Logo = ResolveLogo(item),
+            Fanart = ResolveBackdrop(item),
+            Thumb = ResolveJellyfinImageUrl(item, ImageType.Thumb, 1280),
+        };
+    }
+
+    public string? ResolvePoster(BaseItem item)
+    {
+        var cloud = ResolveCloudWebp(item, isLogo: false);
+        if (cloud is not null)
+        {
+            return cloud;
+        }
+
+        return ResolveJellyfinImageUrl(item, ImageType.Primary, 600);
+    }
+
+    public string? ResolveLogo(BaseItem item)
+    {
+        var cloud = ResolveCloudWebp(item, isLogo: true);
+        if (cloud is not null)
+        {
+            return cloud;
+        }
+
+        return ResolveJellyfinImageUrl(item, ImageType.Logo, 600);
+    }
+
+    public string? ResolveBackdrop(BaseItem item) =>
+        ResolveJellyfinBackdropUrl(item, 1920);
+
+    public string? ResolvePortrait(Person? person) =>
+        person is null ? null : ResolveJellyfinImageUrl(person, ImageType.Primary, 300);
+
+    private string? ResolveCloudWebp(BaseItem item, bool isLogo)
+    {
+        var config = CompanionPlugin.GetConfiguration();
+        if (!config.ArtworkEnabled || !_artworkIndex.RemoteArtworkAvailable)
+        {
+            return null;
+        }
+
+        if (isLogo && !config.Logos)
+        {
+            return null;
+        }
+
+        if (!isLogo && !config.Posters)
+        {
+            return null;
+        }
+
+        var artwork = _artworkIndex.Find(item);
+        var file = isLogo ? artwork?.Logo : artwork?.Poster;
+        if (file?.Previews is null || file.Previews.Count == 0)
+        {
+            return null;
+        }
+
+        var priority = isLogo ? LogoPreviewPriority : PosterPreviewPriority;
+        foreach (var key in priority)
+        {
+            if (file.Previews.TryGetValue(key, out var preview)
+                && ArtworkIndex.IsUsablePreview(preview))
+            {
+                return _artworkIndex.GetArtworkUri(preview!.Path).AbsoluteUri;
+            }
+        }
+
+        return null;
+    }
+
+    private string? ResolveJellyfinImageUrl(BaseItem item, ImageType imageType, int maxWidth)
+    {
+        if (item.Id == Guid.Empty)
+        {
+            return null;
+        }
+
+        var info = item.GetImageInfo(imageType, 0);
+        if (info is null)
+        {
+            return null;
+        }
+
+        var segment = imageType switch
+        {
+            ImageType.Primary => "Primary",
+            ImageType.Logo => "Logo",
+            ImageType.Thumb => "Thumb",
+            _ => imageType.ToString(),
+        };
+
+        var tag = GetCacheTag(item, info);
+        var url = $"/Items/{item.Id:N}/Images/{segment}?format=Webp&maxWidth={maxWidth}";
+        return string.IsNullOrEmpty(tag) ? url : $"{url}&tag={Uri.EscapeDataString(tag)}";
+    }
+
+    private string? ResolveJellyfinBackdropUrl(BaseItem item, int maxWidth)
+    {
+        if (item.Id == Guid.Empty)
+        {
+            return null;
+        }
+
+        var info = item.GetImageInfo(ImageType.Backdrop, 0);
+        if (info is null)
+        {
+            return null;
+        }
+
+        var tag = GetCacheTag(item, info);
+        var url = $"/Items/{item.Id:N}/Images/Backdrop/0?format=Webp&maxWidth={maxWidth}";
+        return string.IsNullOrEmpty(tag) ? url : $"{url}&tag={Uri.EscapeDataString(tag)}";
+    }
+
+    private string? GetCacheTag(BaseItem item, ItemImageInfo info)
+    {
+        if (_imageProcessor is null)
+        {
+            return null;
+        }
+
+        try
+        {
+            var tag = _imageProcessor.GetImageCacheTag(item, info);
+            return string.IsNullOrWhiteSpace(tag) ? null : tag;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private Season? ResolveParentSeason(Episode episode)
+    {
+        if (_libraryManager is not null && episode.SeasonId != Guid.Empty)
+        {
+            return _libraryManager.GetItemById(episode.SeasonId) as Season;
+        }
+
+        try
+        {
+            return episode.Season;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private Series? ResolveParentSeries(Episode episode, Season? season)
+    {
+        var seriesId = episode.SeriesId != Guid.Empty ? episode.SeriesId : (season?.SeriesId ?? Guid.Empty);
+        if (_libraryManager is not null && seriesId != Guid.Empty)
+        {
+            return _libraryManager.GetItemById(seriesId) as Series;
+        }
+
+        try
+        {
+            return episode.Series;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private Series? ResolveParentSeries(Season season)
+    {
+        if (_libraryManager is not null && season.SeriesId != Guid.Empty)
+        {
+            return _libraryManager.GetItemById(season.SeriesId) as Series;
+        }
+
+        try
+        {
+            return season.Series;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+}

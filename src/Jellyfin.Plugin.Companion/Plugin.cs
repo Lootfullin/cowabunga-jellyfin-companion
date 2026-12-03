@@ -31,6 +31,16 @@ public sealed class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
         config.Libraries ??= [];
         config.Libraries = config.Libraries.Where(rule => rule is not null && rule.LibraryId != Guid.Empty)
             .GroupBy(rule => rule.LibraryId).Select(group => group.Last()).ToArray();
+        config.TvPathMappings = (config.TvPathMappings ?? [])
+            .Where(mapping => mapping is not null
+                && !string.IsNullOrWhiteSpace(mapping.ServerPrefix)
+                && !string.IsNullOrWhiteSpace(mapping.ClientPrefix))
+            .Select(mapping => new TvPathMapping
+            {
+                ServerPrefix = mapping.ServerPrefix.Trim(),
+                ClientPrefix = mapping.ClientPrefix.Trim()
+            })
+            .ToList();
         config.RefreshIntervalMinutes = Math.Clamp(config.RefreshIntervalMinutes, 1, 1440);
         if (config.StorageMode is not (PluginConfiguration.JellyfinStorage or PluginConfiguration.MediaFolderStorage))
             throw new ArgumentException("Unknown artwork storage mode.");

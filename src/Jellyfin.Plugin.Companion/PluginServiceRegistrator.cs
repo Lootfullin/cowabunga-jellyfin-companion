@@ -1,3 +1,4 @@
+using Jellyfin.Plugin.Companion.Modules.Tv;
 using Jellyfin.Plugin.CustomArtwork;
 using Jellyfin.Plugin.SmartResolver.Diagnostics;
 using Jellyfin.Plugin.SmartResolver.Modules.Movies;
@@ -37,6 +38,8 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
         services.AddSingleton<ArtworkMediaWriter>();
         services.AddSingleton<ArtworkPreferenceRefreshService>();
         services.AddSingleton<CollectionNameSynchronizer>();
+        services.AddSingleton<TvArtworkResolver>();
+        services.AddSingleton<TvCatalogService>();
         var original = services.LastOrDefault(s => s.ServiceType == typeof(ICollectionManager));
         if (original is not null)
         {

@@ -1,3 +1,7 @@
+# Проверка 1.1.0
+
+386 тестов Companion (включая 15 новых тестов `TvArtworkResolverTests` и `TvCatalogServiceTests`) и JavaScript всех четырёх страниц настроек прошли. Проверены все 9 маршрутов `/Cowabunga/Tv/v1/...`, WebP-first приоритет облачных обложек с fallback на Jellyfin WebP, маппинг сетевых путей `ServerPrefix => ClientPrefix`, синхронизация прогресса `playback/report` (порог 90% для `Played`), точечный `library/refresh` с проверкой прав администратора, отключение через `EnableTvApi=false` (HTTP 404) и сохранение настроек в `Companion.html`. Живая проверка на сервере Jellyfin и приставке Ugoos T5 запланирована перед слиянием `feat/tv-api` в `main`.
+
 # Проверка 1.0.20
 
 371 тест Companion и JavaScript всех четырёх страниц настроек прошли. Проверены отказоустойчивость цикла `ArtworkCoordinator`, разделение ошибок скачивания и доступности индекса в `ArtworkIndex`, чтение `artwork_type`, сохранение `ё` и лимит `128` для `collection_key`, потоковый лимит и очистка мёртвых записей в `ArtworkMediaWriter`, регистровые дубликаты в `ReconcilePeopleTask`, экранирование SPARQL / fallback `/find/{imdbId}` / `IsLocked` / `ItemUpdateType.None` в `RussianSeriesProvider`, игнорирование `1920x1080` в `RussianEpisodeProvider`, приоритет `EnglishFirst` в `RussianMovieImageProvider` и таймауты `OuterFolderMatcher`. Рабочий сервер Jellyfin в этой проверке не использовался.

@@ -14,6 +14,8 @@
       #CowabungaCompanionPage nav a:focus-visible {outline:3px solid #c3df38;outline-offset:4px}
       #CowabungaCompanionPage h2 {border-left:3px solid #9cbf21;padding-left:12px}
       #CowabungaCompanionPage #CompanionLibraries input {accent-color:#8754da;width:20px;height:20px}
+      #CowabungaCompanionPage #TvPathMappings {width:100%;max-width:720px;box-sizing:border-box;font-family:monospace;padding:10px 12px;border-radius:8px;background:rgba(255,255,255,.06);color:inherit;border:1px solid rgba(255,255,255,.22);line-height:1.5;resize:vertical}
+      #CowabungaCompanionPage #TvPathMappings:focus-visible {outline:2px solid #c3df38;outline-offset:2px}
       @media(max-width:600px) {#CowabungaCompanionPage .companionBrand {align-items:flex-start;flex-direction:column;gap:18px;padding:20px} #CowabungaCompanionPage .companionBrand img {width:104px;height:104px}}
     </style>
     <header class="companionBrand">
@@ -47,6 +49,14 @@
       <p class="fieldDescription">По умолчанию фоновые обновления заменяют только изображения, сохранённые Companion, если они не были изменены вручную. Отключение модуля сохраняет текущие метаданные и изображения.</p>
       <div class="checkboxContainer"><label><input is="emby-checkbox" type="checkbox" id="ReplaceExistingImages"><span>Разрешить фоновую замену других сохранённых изображений</span></label></div>
       <p class="fieldDescription">Замена файлов рядом с видео отдельно разрешается в настройках Custom Artwork.</p>
+      <h2>Cowabunga TV API</h2>
+      <p class="fieldDescription">Серверный API <code>/Cowabunga/Tv/v1</code> для клиента Cowabunga TV (полки, карточки, WebP-обложки, прогресс просмотра и прямые сетевые пути).</p>
+      <div class="checkboxContainer"><label><input is="emby-checkbox" type="checkbox" id="EnableTvApi"><span>Включить Cowabunga TV API</span></label></div>
+      <div class="inputContainer">
+        <label class="inputLabel" for="TvPathMappings">Сопоставление путей (по одной строке: серверный путь =&gt; путь для ТВ-клиента)</label>
+        <textarea id="TvPathMappings" rows="4" spellcheck="false" placeholder="P:\Movies =&gt; smb://nas/Movies&#10;P:\Series =&gt; smb://nas/Series"></textarea>
+        <div class="fieldDescription">Используется для прямого воспроизведения по SMB/NFS. Если путь не совпал, ТВ-клиент автоматически использует Direct Stream через Jellyfin.</div>
+      </div>
       <button is="emby-button" type="submit" class="raised button-submit block"><span>Сохранить настройки</span></button>
     </form>
     <h2>Переход с трёх плагинов</h2>
@@ -82,6 +92,28 @@
       }); table.appendChild(body); host.appendChild(table);
       if (!rows.length) { const p = document.createElement('p'); p.textContent = 'Сначала добавьте медиатеки фильмов или сериалов в Jellyfin.'; host.appendChild(p); }
     }
+    function formatMappings(mappings) {
+      return (mappings || []).filter(function (entry) {
+        return entry && entry.ServerPrefix && entry.ClientPrefix;
+      }).map(function (entry) {
+        return entry.ServerPrefix + ' => ' + entry.ClientPrefix;
+      }).join('\n');
+    }
+    function parseMappings(text) {
+      const result = [];
+      const lines = (text || '').split(/\r?\n/);
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i].trim();
+        if (!line) continue;
+        const idx = line.indexOf('=>');
+        if (idx < 0) throw new Error('Некорректный формат маппинга путей в строке ' + (i + 1) + '. Используйте: Серверный путь => Путь клиента');
+        const serverPrefix = line.slice(0, idx).trim();
+        const clientPrefix = line.slice(idx + 2).trim();
+        if (!serverPrefix || !clientPrefix) throw new Error('Укажите оба пути в строке ' + (i + 1) + ' (Серверный путь => Путь клиента).');
+        result.push({ ServerPrefix: serverPrefix, ClientPrefix: clientPrefix });
+      }
+      return result;
+    }
     async function load() {
       error('');
       try {
@@ -93,6 +125,8 @@
         logo.src = ApiClient.getUrl('Plugins/' + pluginId + '/' + encodeURIComponent(status.Version) + '/Image');
         page.querySelector('#CompanionEnabled').checked = config.Enabled === true;
         fields.forEach(function (field) { page.querySelector('#'+field).checked = config[field] === true; });
+        page.querySelector('#EnableTvApi').checked = config.EnableTvApi !== false;
+        page.querySelector('#TvPathMappings').value = formatMappings(config.TvPathMappings);
         renderLibraries(status.Libraries || [], config);
         page.querySelector('#CompanionStatus').textContent = 'Версия ' + status.Version + '. Изображений в очереди: ' + status.PendingImages + '.';
         page.querySelector('#ImportLegacy').disabled = !(status.LegacyConfigurations || []).length;
@@ -103,16 +137,19 @@
     page.querySelector('#CompanionForm').addEventListener('submit',async function (event) {
       event.preventDefault(); Dashboard.showLoadingMsg(); error('');
       try {
+        const tvPathMappings = parseMappings(page.querySelector('#TvPathMappings').value);
         const config = await ApiClient.getPluginConfiguration(pluginId);
         config.Enabled = page.querySelector('#CompanionEnabled').checked;
         fields.forEach(function (field) { config[field] = page.querySelector('#'+field).checked; });
+        config.EnableTvApi = page.querySelector('#EnableTvApi').checked;
+        config.TvPathMappings = tvPathMappings;
         const ids = new Set(rows.map(function (row) { return row.LibraryId.replace(/-/g,'').toLowerCase(); }));
         config.Libraries = (config.Libraries || []).filter(function (rule) { return !ids.has(rule.LibraryId.replace(/-/g,'').toLowerCase()); }).concat(rows.map(function (row) {
           return {LibraryId:row.LibraryId,Resolver:row.controls.Resolver.checked,Metadata:row.controls.Metadata.checked,Artwork:row.controls.Artwork.checked};
         }));
         const result = await ApiClient.updatePluginConfiguration(pluginId,config);
         Dashboard.processPluginConfigurationUpdateResult(result); await load();
-      } catch (_) { error('Не удалось сохранить настройки.'); }
+      } catch (err) { error(err && err.message && err.message.indexOf('строке') >= 0 ? err.message : 'Не удалось сохранить настройки.'); }
       finally { Dashboard.hideLoadingMsg(); }
     });
     page.querySelector('#ImportLegacy').addEventListener('click',async function () {

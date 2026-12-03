@@ -19,7 +19,7 @@ if not dll.is_file():
 output = args.output
 output.mkdir(parents=True, exist_ok=True)
 archive = output / f'Cowabunga.Jellyfin.Companion_{version}_jellyfin-12.0.zip'
-metadata = dict(category='General', changelog='Harden artwork queue/index concurrency, pool HTTP clients, align artwork index contract with Artwork Sync, fix people/series sync noise and movie EnglishFirst image priority.',
+metadata = dict(category='General', changelog='Add Cowabunga TV API v1 (/Cowabunga/Tv/v1) with snake_case contract, WebP-first cloud/Jellyfin artwork resolution, SMB/NFS direct path mappings, technical badge parsing, playback progress reporting and targeted library refresh.',
     description='Media recognition, localized metadata and Cowabunga artwork with per-library controls.',
     guid='0a281de0-d3c8-43ef-bf2d-5fac17fbb8c6', name='Cowabunga Jellyfin Companion',
     overview='Smart Resolver, Choose your Meta and Custom Artwork in one plugin.', owner='Lootfullin',

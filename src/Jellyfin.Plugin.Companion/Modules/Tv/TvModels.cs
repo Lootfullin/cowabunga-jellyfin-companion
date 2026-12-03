@@ -1,0 +1,381 @@
+using System.Text.Json.Serialization;
+
+namespace Jellyfin.Plugin.Companion.Modules.Tv;
+
+public sealed class TvStatusResponse
+{
+    [JsonPropertyName("api_version")]
+    public int ApiVersion { get; set; } = 1;
+
+    [JsonPropertyName("companion_version")]
+    public string CompanionVersion { get; set; } = string.Empty;
+
+    [JsonPropertyName("enabled")]
+    public bool Enabled { get; set; }
+
+    [JsonPropertyName("server_id")]
+    public string ServerId { get; set; } = string.Empty;
+
+    [JsonPropertyName("user_id")]
+    public string UserId { get; set; } = string.Empty;
+
+    [JsonPropertyName("user_name")]
+    public string UserName { get; set; } = string.Empty;
+
+    [JsonPropertyName("is_administrator")]
+    public bool IsAdministrator { get; set; }
+
+    [JsonPropertyName("artwork_available")]
+    public bool ArtworkAvailable { get; set; }
+
+    [JsonPropertyName("artwork_revision")]
+    public string ArtworkRevision { get; set; } = string.Empty;
+
+    [JsonPropertyName("path_mappings_count")]
+    public int PathMappingsCount { get; set; }
+}
+
+public sealed class TvUserSummary
+{
+    [JsonPropertyName("id")]
+    public string Id { get; set; } = string.Empty;
+
+    [JsonPropertyName("name")]
+    public string Name { get; set; } = string.Empty;
+}
+
+public sealed class TvHomeResponse
+{
+    [JsonPropertyName("api_version")]
+    public int ApiVersion { get; set; } = 1;
+
+    [JsonPropertyName("revision")]
+    public string Revision { get; set; } = string.Empty;
+
+    [JsonPropertyName("user")]
+    public TvUserSummary User { get; set; } = new();
+
+    [JsonPropertyName("shelves")]
+    public TvHomeShelves Shelves { get; set; } = new();
+}
+
+public sealed class TvHomeShelves
+{
+    [JsonPropertyName("continue_watching")]
+    public IReadOnlyList<TvSummaryItem> ContinueWatching { get; set; } = [];
+
+    [JsonPropertyName("latest_movies")]
+    public IReadOnlyList<TvSummaryItem> LatestMovies { get; set; } = [];
+
+    [JsonPropertyName("latest_episodes")]
+    public IReadOnlyList<TvSummaryItem> LatestEpisodes { get; set; } = [];
+
+    [JsonPropertyName("latest_series")]
+    public IReadOnlyList<TvSummaryItem> LatestSeries { get; set; } = [];
+
+    [JsonPropertyName("collections")]
+    public IReadOnlyList<TvSummaryItem> Collections { get; set; } = [];
+}
+
+public sealed class TvArtInfo
+{
+    [JsonPropertyName("poster")]
+    public string? Poster { get; set; }
+
+    [JsonPropertyName("logo")]
+    public string? Logo { get; set; }
+
+    [JsonPropertyName("fanart")]
+    public string? Fanart { get; set; }
+
+    [JsonPropertyName("thumb")]
+    public string? Thumb { get; set; }
+}
+
+public sealed class TvTechnicalInfo
+{
+    [JsonPropertyName("source")]
+    public string? Source { get; set; }
+
+    [JsonPropertyName("resolution")]
+    public string? Resolution { get; set; }
+
+    [JsonPropertyName("hdr")]
+    public string? Hdr { get; set; }
+
+    [JsonPropertyName("dolby_vision")]
+    public string? DolbyVision { get; set; }
+
+    [JsonPropertyName("audio")]
+    public string? Audio { get; set; }
+
+    [JsonPropertyName("audio_channels")]
+    public string? AudioChannels { get; set; }
+
+    [JsonPropertyName("container")]
+    public string? Container { get; set; }
+
+    [JsonPropertyName("bitrate")]
+    public long Bitrate { get; set; }
+}
+
+public sealed class TvPlaybackInfo
+{
+    [JsonPropertyName("direct_path")]
+    public string? DirectPath { get; set; }
+
+    [JsonPropertyName("stream_path")]
+    public string StreamPath { get; set; } = string.Empty;
+
+    [JsonPropertyName("is_network_path")]
+    public bool IsNetworkPath { get; set; }
+
+    [JsonPropertyName("media_source_id")]
+    public string MediaSourceId { get; set; } = string.Empty;
+}
+
+public class TvSummaryItem
+{
+    [JsonPropertyName("id")]
+    public string Id { get; set; } = string.Empty;
+
+    [JsonPropertyName("kind")]
+    public string Kind { get; set; } = string.Empty;
+
+    [JsonPropertyName("title")]
+    public string Title { get; set; } = string.Empty;
+
+    [JsonPropertyName("original_title")]
+    public string? OriginalTitle { get; set; }
+
+    [JsonPropertyName("year")]
+    public int? Year { get; set; }
+
+    [JsonPropertyName("subtitle")]
+    public string? Subtitle { get; set; }
+
+    [JsonPropertyName("series_id")]
+    public string? SeriesId { get; set; }
+
+    [JsonPropertyName("series_title")]
+    public string? SeriesTitle { get; set; }
+
+    [JsonPropertyName("season_number")]
+    public int? SeasonNumber { get; set; }
+
+    [JsonPropertyName("episode_number")]
+    public int? EpisodeNumber { get; set; }
+
+    [JsonPropertyName("rating")]
+    public double? Rating { get; set; }
+
+    [JsonPropertyName("runtime_minutes")]
+    public int RuntimeMinutes { get; set; }
+
+    [JsonPropertyName("runtime_seconds")]
+    public int RuntimeSeconds { get; set; }
+
+    [JsonPropertyName("resume_seconds")]
+    public int ResumeSeconds { get; set; }
+
+    [JsonPropertyName("played")]
+    public bool Played { get; set; }
+
+    [JsonPropertyName("tmdb_id")]
+    public string? TmdbId { get; set; }
+
+    [JsonPropertyName("imdb_id")]
+    public string? ImdbId { get; set; }
+
+    [JsonPropertyName("art")]
+    public TvArtInfo Art { get; set; } = new();
+
+    [JsonPropertyName("technical")]
+    public TvTechnicalInfo? Technical { get; set; }
+
+    [JsonPropertyName("playback")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public TvPlaybackInfo? Playback { get; set; }
+}
+
+public sealed class TvCatalogResponse
+{
+    [JsonPropertyName("kind")]
+    public string Kind { get; set; } = string.Empty;
+
+    [JsonPropertyName("offset")]
+    public int Offset { get; set; }
+
+    [JsonPropertyName("limit")]
+    public int Limit { get; set; }
+
+    [JsonPropertyName("total")]
+    public int Total { get; set; }
+
+    [JsonPropertyName("items")]
+    public IReadOnlyList<TvSummaryItem> Items { get; set; } = [];
+}
+
+public sealed class TvCastMember
+{
+    [JsonPropertyName("name")]
+    public string Name { get; set; } = string.Empty;
+
+    [JsonPropertyName("role")]
+    public string? Role { get; set; }
+
+    [JsonPropertyName("portrait")]
+    public string? Portrait { get; set; }
+}
+
+public sealed class TvSeasonSummary
+{
+    [JsonPropertyName("id")]
+    public string Id { get; set; } = string.Empty;
+
+    [JsonPropertyName("number")]
+    public int Number { get; set; }
+
+    [JsonPropertyName("title")]
+    public string Title { get; set; } = string.Empty;
+
+    [JsonPropertyName("episode_count")]
+    public int EpisodeCount { get; set; }
+
+    [JsonPropertyName("art")]
+    public TvArtInfo Art { get; set; } = new();
+}
+
+public sealed class TvCardResponse : TvSummaryItem
+{
+    [JsonPropertyName("plot")]
+    public string? Plot { get; set; }
+
+    [JsonPropertyName("tagline")]
+    public string? Tagline { get; set; }
+
+    [JsonPropertyName("genres")]
+    public IReadOnlyList<string> Genres { get; set; } = [];
+
+    [JsonPropertyName("ratings")]
+    public Dictionary<string, double> Ratings { get; set; } = new(StringComparer.Ordinal);
+
+    [JsonPropertyName("director")]
+    public IReadOnlyList<string> Director { get; set; } = [];
+
+    [JsonPropertyName("creator")]
+    public IReadOnlyList<string> Creator { get; set; } = [];
+
+    [JsonPropertyName("cast")]
+    public IReadOnlyList<TvCastMember> Cast { get; set; } = [];
+
+    [JsonPropertyName("seasons")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<TvSeasonSummary>? Seasons { get; set; }
+
+    [JsonPropertyName("items")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<TvSummaryItem>? Items { get; set; }
+}
+
+public sealed class TvSeasonEpisodesResponse
+{
+    [JsonPropertyName("series_id")]
+    public string SeriesId { get; set; } = string.Empty;
+
+    [JsonPropertyName("season_id")]
+    public string SeasonId { get; set; } = string.Empty;
+
+    [JsonPropertyName("items")]
+    public IReadOnlyList<TvSummaryItem> Items { get; set; } = [];
+}
+
+public sealed class TvPersonSummary
+{
+    [JsonPropertyName("name")]
+    public string Name { get; set; } = string.Empty;
+
+    [JsonPropertyName("portrait")]
+    public string? Portrait { get; set; }
+}
+
+public sealed class TvSearchResponse
+{
+    [JsonPropertyName("query")]
+    public string Query { get; set; } = string.Empty;
+
+    [JsonPropertyName("movies")]
+    public IReadOnlyList<TvSummaryItem> Movies { get; set; } = [];
+
+    [JsonPropertyName("series")]
+    public IReadOnlyList<TvSummaryItem> Series { get; set; } = [];
+
+    [JsonPropertyName("collections")]
+    public IReadOnlyList<TvSummaryItem> Collections { get; set; } = [];
+
+    [JsonPropertyName("people")]
+    public IReadOnlyList<TvPersonSummary> People { get; set; } = [];
+}
+
+public sealed class TvPersonItemsResponse
+{
+    [JsonPropertyName("name")]
+    public string Name { get; set; } = string.Empty;
+
+    [JsonPropertyName("items")]
+    public IReadOnlyList<TvSummaryItem> Items { get; set; } = [];
+}
+
+public sealed class TvPlaybackReportRequest
+{
+    [JsonPropertyName("item_id")]
+    public string ItemId { get; set; } = string.Empty;
+
+    [JsonPropertyName("event")]
+    public string Event { get; set; } = string.Empty;
+
+    [JsonPropertyName("position_seconds")]
+    public double PositionSeconds { get; set; }
+
+    [JsonPropertyName("runtime_seconds")]
+    public double RuntimeSeconds { get; set; }
+
+    [JsonPropertyName("is_paused")]
+    public bool IsPaused { get; set; }
+}
+
+public sealed class TvPlaybackReportResponse
+{
+    [JsonPropertyName("ok")]
+    public bool Ok { get; set; }
+
+    [JsonPropertyName("item_id")]
+    public string ItemId { get; set; } = string.Empty;
+
+    [JsonPropertyName("played")]
+    public bool Played { get; set; }
+
+    [JsonPropertyName("resume_seconds")]
+    public int ResumeSeconds { get; set; }
+}
+
+public sealed class TvLibraryRefreshRequest
+{
+    [JsonPropertyName("path")]
+    public string? Path { get; set; }
+
+    [JsonPropertyName("item_id")]
+    public string? ItemId { get; set; }
+
+    [JsonPropertyName("tmdb_id")]
+    public string? TmdbId { get; set; }
+}
+
+public sealed class TvLibraryRefreshResponse
+{
+    [JsonPropertyName("accepted")]
+    public bool Accepted { get; set; }
+
+    [JsonPropertyName("scope")]
+    public string Scope { get; set; } = string.Empty;
+}
