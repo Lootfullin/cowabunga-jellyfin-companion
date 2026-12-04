@@ -125,6 +125,22 @@ public sealed class TvCatalogServiceTests
     }
 
     [Fact]
+    public void MapDirectPathAndReverseMapSupportCoreElecKernelCifsMount()
+    {
+        var mappings = new List<TvPathMapping>
+        {
+            new() { ServerPrefix = @"P:\", ClientPrefix = "/storage/media/P" },
+        };
+
+        var (direct, isNet) = TvCatalogService.MapDirectPath(@"P:\Movies\Dune (2021)\Dune.mkv", mappings);
+        Assert.Equal("/storage/media/P/Movies/Dune (2021)/Dune.mkv", direct);
+        Assert.False(isNet);
+
+        var reversed = TvCatalogService.ReverseMapClientPath("/storage/media/P/Movies/Dune (2021)/Dune.mkv", mappings);
+        Assert.Equal(@"P:\Movies\Dune (2021)\Dune.mkv", reversed);
+    }
+
+    [Fact]
     public void ExtractTechnicalParses4kDolbyVisionHdrAtmosRemuxAndHeuristics()
     {
         var remuxMovie = new Movie

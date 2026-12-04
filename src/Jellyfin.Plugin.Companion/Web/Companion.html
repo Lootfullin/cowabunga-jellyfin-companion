@@ -54,8 +54,8 @@
       <div class="checkboxContainer"><label><input is="emby-checkbox" type="checkbox" id="EnableTvApi"><span>Включить Cowabunga TV API</span></label></div>
       <div class="inputContainer">
         <label class="inputLabel" for="TvPathMappings">Сопоставление путей (по одной строке: серверный путь =&gt; путь для ТВ-клиента)</label>
-        <textarea id="TvPathMappings" rows="4" spellcheck="false" placeholder="P:\Movies =&gt; smb://nas/Movies&#10;P:\Series =&gt; smb://nas/Series"></textarea>
-        <div class="fieldDescription">Используется для прямого воспроизведения по SMB/NFS. Если путь не совпал, ТВ-клиент автоматически использует Direct Stream через Jellyfin.</div>
+        <textarea id="TvPathMappings" rows="4" spellcheck="false" placeholder="P:\ =&gt; /storage/media/P&#10;P:\Movies =&gt; smb://nas/Movies&#10;P:\Series =&gt; smb://nas/Series"></textarea>
+        <div class="fieldDescription">Используется для прямого воспроизведения через системные точки монтирования CIFS/NFS (например, <code>/storage/media/P</code> на CoreELEC) или по SMB/NFS. Если путь не совпал, ТВ-клиент автоматически использует Direct Stream через Jellyfin.</div>
       </div>
       <button is="emby-button" type="submit" class="raised button-submit block"><span>Сохранить настройки</span></button>
     </form>
