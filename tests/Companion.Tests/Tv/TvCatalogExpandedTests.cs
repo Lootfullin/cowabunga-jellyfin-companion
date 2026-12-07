@@ -780,4 +780,126 @@ public sealed class TvCatalogExpandedTests
         Assert.Equal(2, plCard.Items!.Count);
         Assert.Single(plCard.Tracks!);
     }
+
+    [Fact]
+    public async Task ProfilesEndpointAndStrictParentalFilteringWorkEndToEnd()
+    {
+        using var context = new CompanionTestContext();
+        var admin = CreateUser("Alex", isAdmin: true);
+        admin.Password = "hashed-pw";
+        admin.ProfileImage = new ImageInfo("/avatars/alex.jpg");
+
+        var kid = CreateUser("Masha", isAdmin: false);
+        kid.MaxParentalRatingScore = 6;
+        kid.SetPreference(PreferenceKind.BlockedTags, ["horror"]);
+        kid.SetPreference(PreferenceKind.BlockUnratedItems, ["Movie"]);
+
+        var hiddenUser = CreateUser("Secret", isAdmin: false);
+        hiddenUser.Permissions.Add(new Permission(PermissionKind.IsHidden, true));
+
+        var disabledUser = CreateUser("OldGuest", isAdmin: false);
+        disabledUser.Permissions.Add(new Permission(PermissionKind.IsDisabled, true));
+
+        var (service, controller, _, _, userManager, _) = CreateHarness(context, kid);
+        userManager.Setup(m => m.GetUsers()).Returns([admin, kid, hiddenUser, disabledUser]);
+
+        // 1. /status exposes kids profile metadata & rating label
+        var status = service.GetStatus(kid);
+        Assert.True(status.IsKidsProfile);
+        Assert.Equal(6, status.MaxParentalRating);
+        Assert.Equal("6+", status.MaxParentalRatingLabel);
+        Assert.Contains("Movie", status.BlockUnratedItems!);
+
+        var adminStatus = service.GetStatus(admin);
+        Assert.False(adminStatus.IsKidsProfile);
+        Assert.Null(adminStatus.MaxParentalRating);
+        Assert.Contains("/Users/", adminStatus.UserAvatarUrl);
+
+        // 2. /profiles hides disabled and hidden accounts for non-admin callers, puts current user first
+        var profilesResult = await controller.GetProfiles();
+        var okProfiles = Assert.IsType<OkObjectResult>(profilesResult.Result);
+        var profilesPayload = Assert.IsType<TvProfilesResponse>(okProfiles.Value);
+        Assert.Equal(2, profilesPayload.Profiles.Count);
+        Assert.Equal("Masha", profilesPayload.Profiles[0].Name);
+        Assert.True(profilesPayload.Profiles[0].IsCurrent);
+        Assert.True(profilesPayload.Profiles[0].IsKidsProfile);
+        Assert.Equal("6+", profilesPayload.Profiles[0].MaxParentalRatingLabel);
+        Assert.False(profilesPayload.Profiles[0].HasPassword);
+        Assert.Equal("Alex", profilesPayload.Profiles[1].Name);
+        Assert.True(profilesPayload.Profiles[1].HasPassword);
+        Assert.False(profilesPayload.Profiles[1].IsKidsProfile);
+
+        // 3. Strict parental filtering across Home, Catalog, Search, Card, and Collections
+        var cartoon = new Movie { Id = Guid.NewGuid(), Name = "Paddington", OfficialRating = "6+", DateCreated = DateTime.UtcNow };
+        var thriller = new Movie { Id = Guid.NewGuid(), Name = "Deadpool", OfficialRating = "18+", DateCreated = DateTime.UtcNow };
+        var tagged = new Movie { Id = Guid.NewGuid(), Name = "Spooky Tale", OfficialRating = "6+", Tags = ["Horror"], DateCreated = DateTime.UtcNow };
+        var unrated = new Movie { Id = Guid.NewGuid(), Name = "Unknown Indie", DateCreated = DateTime.UtcNow };
+        var mixedCol = new BoxSet
+        {
+            Id = Guid.NewGuid(),
+            Name = "Family & Adult Mix",
+            LinkedChildren = [new LinkedChild { ItemId = cartoon.Id }, new LinkedChild { ItemId = thriller.Id }],
+            DateCreated = DateTime.UtcNow,
+        };
+        var adultCol = new BoxSet
+        {
+            Id = Guid.NewGuid(),
+            Name = "Adult Only Saga",
+            LinkedChildren = [new LinkedChild { ItemId = thriller.Id }],
+            DateCreated = DateTime.UtcNow,
+        };
+
+        foreach (var item in new BaseItem[] { cartoon, thriller, tagged, unrated, mixedCol, adultCol })
+        {
+            context.Manager.Setup(m => m.GetItemById(item.Id)).Returns(item);
+        }
+
+        context.Manager.Setup(m => m.GetItemList(It.IsAny<InternalItemsQuery>()))
+            .Returns((InternalItemsQuery q) =>
+            {
+                var all = new BaseItem[] { cartoon, thriller, tagged, unrated, mixedCol, adultCol };
+                if (q.ItemIds is { Length: > 0 })
+                {
+                    return all.Where(i => q.ItemIds.Contains(i.Id)).ToList();
+                }
+
+                if (q.IncludeItemTypes is { Length: > 0 })
+                {
+                    return all.Where(i =>
+                        (i is Movie && q.IncludeItemTypes.Contains(BaseItemKind.Movie))
+                        || (i is BoxSet && q.IncludeItemTypes.Contains(BaseItemKind.BoxSet))).ToList();
+                }
+
+                return all.ToList();
+            });
+
+        // Direct Card access blocked for thriller, tagged, unrated, and adult-only collection
+        Assert.NotNull(service.GetCard(kid, cartoon.Id));
+        Assert.Null(service.GetCard(kid, thriller.Id));
+        Assert.Null(service.GetCard(kid, tagged.Id));
+        Assert.Null(service.GetCard(kid, unrated.Id));
+        Assert.Null(service.GetCard(kid, adultCol.Id));
+
+        // Mixed collection card keeps ONLY the allowed cartoon and strips the 18+ thriller
+        var mixedCard = service.GetCard(kid, mixedCol.Id);
+        Assert.NotNull(mixedCard);
+        Assert.Single(mixedCard!.Items!);
+        Assert.Equal("Paddington", mixedCard.Items![0].Title);
+
+        // Home, Catalog, and Search only expose allowed content for kid, while admin sees everything
+        var kidHome = service.GetHome(kid, limit: 20);
+        Assert.Single(kidHome.Shelves.LatestMovies);
+        Assert.Equal("Paddington", kidHome.Shelves.LatestMovies[0].Title);
+        Assert.Single(kidHome.Shelves.Collections);
+        Assert.Equal("Family & Adult Mix", kidHome.Shelves.Collections[0].Title);
+
+        var kidCatalog = service.GetCatalog(kid, "movies", 0, 20, "recent")!;
+        Assert.Equal(1, kidCatalog.Total);
+
+        var kidSearch = service.Search(kid, "Deadpool", 10);
+        Assert.Empty(kidSearch.Movies);
+
+        var adminCatalog = service.GetCatalog(admin, "movies", 0, 20, "recent")!;
+        Assert.Equal(4, adminCatalog.Total);
+    }
 }

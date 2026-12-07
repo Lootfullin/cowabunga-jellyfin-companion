@@ -33,6 +33,79 @@ public sealed class TvStatusResponse
 
     [JsonPropertyName("path_mappings_count")]
     public int PathMappingsCount { get; set; }
+
+    [JsonPropertyName("server_name")]
+    public string ServerName { get; set; } = string.Empty;
+
+    [JsonPropertyName("user_avatar_url")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? UserAvatarUrl { get; set; }
+
+    [JsonPropertyName("max_parental_rating")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? MaxParentalRating { get; set; }
+
+    [JsonPropertyName("max_parental_rating_label")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? MaxParentalRatingLabel { get; set; }
+
+    [JsonPropertyName("is_kids_profile")]
+    public bool IsKidsProfile { get; set; }
+
+    [JsonPropertyName("block_unrated_items")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? BlockUnratedItems { get; set; }
+}
+
+public sealed class TvProfileItem
+{
+    [JsonPropertyName("id")]
+    public string Id { get; set; } = string.Empty;
+
+    [JsonPropertyName("name")]
+    public string Name { get; set; } = string.Empty;
+
+    [JsonPropertyName("is_administrator")]
+    public bool IsAdministrator { get; set; }
+
+    [JsonPropertyName("is_current")]
+    public bool IsCurrent { get; set; }
+
+    [JsonPropertyName("has_password")]
+    public bool HasPassword { get; set; }
+
+    [JsonPropertyName("avatar_url")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? AvatarUrl { get; set; }
+
+    [JsonPropertyName("max_parental_rating")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? MaxParentalRating { get; set; }
+
+    [JsonPropertyName("max_parental_rating_label")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? MaxParentalRatingLabel { get; set; }
+
+    [JsonPropertyName("is_kids_profile")]
+    public bool IsKidsProfile { get; set; }
+}
+
+public sealed class TvProfilesResponse
+{
+    [JsonPropertyName("api_version")]
+    public int ApiVersion { get; set; } = 1;
+
+    [JsonPropertyName("server_id")]
+    public string ServerId { get; set; } = string.Empty;
+
+    [JsonPropertyName("server_name")]
+    public string ServerName { get; set; } = string.Empty;
+
+    [JsonPropertyName("current_user_id")]
+    public string CurrentUserId { get; set; } = string.Empty;
+
+    [JsonPropertyName("profiles")]
+    public IReadOnlyList<TvProfileItem> Profiles { get; set; } = [];
 }
 
 public sealed class TvUserSummary
@@ -42,6 +115,21 @@ public sealed class TvUserSummary
 
     [JsonPropertyName("name")]
     public string Name { get; set; } = string.Empty;
+
+    [JsonPropertyName("avatar_url")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? AvatarUrl { get; set; }
+
+    [JsonPropertyName("max_parental_rating")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? MaxParentalRating { get; set; }
+
+    [JsonPropertyName("max_parental_rating_label")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? MaxParentalRatingLabel { get; set; }
+
+    [JsonPropertyName("is_kids_profile")]
+    public bool IsKidsProfile { get; set; }
 }
 
 public sealed class TvHomeResponse

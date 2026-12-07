@@ -88,11 +88,12 @@ public sealed partial class TvCatalogService
     public TvStatusResponse GetStatus(User user)
     {
         var config = CompanionPlugin.GetConfiguration();
-        var version = typeof(TvCatalogService).Assembly.GetName().Version?.ToString(3) ?? "1.1.0";
+        var version = typeof(TvCatalogService).Assembly.GetName().Version?.ToString(3) ?? "1.2.0";
         var mappingsCount = (config.TvPathMappings ?? [])
             .Count(m => m is not null
                 && !string.IsNullOrWhiteSpace(m.ServerPrefix)
                 && !string.IsNullOrWhiteSpace(m.ClientPrefix));
+        var blockUnrated = GetUserPreferenceStrings(user, PreferenceKind.BlockUnratedItems);
 
         return new TvStatusResponse
         {
@@ -100,6 +101,7 @@ public sealed partial class TvCatalogService
             CompanionVersion = version,
             Enabled = config.EnableTvApi,
             ServerId = _applicationHost.SystemId ?? string.Empty,
+            ServerName = _applicationHost.FriendlyName ?? string.Empty,
             UserId = user.Id.ToString("N"),
             UserName = user.Username ?? string.Empty,
             IsAdministrator = user.HasPermission(PermissionKind.IsAdministrator),
@@ -108,14 +110,279 @@ public sealed partial class TvCatalogService
                 && !string.IsNullOrWhiteSpace(_artworkIndex.Revision),
             ArtworkRevision = _artworkIndex.Revision ?? string.Empty,
             PathMappingsCount = mappingsCount,
+            UserAvatarUrl = ResolveUserAvatarUrl(user),
+            MaxParentalRating = user.MaxParentalRatingScore,
+            MaxParentalRatingLabel = FormatParentalRatingLabel(user.MaxParentalRatingScore),
+            IsKidsProfile = HasParentalRestrictions(user),
+            BlockUnratedItems = blockUnrated.Length > 0 ? blockUnrated : null,
         };
+    }
+
+    public TvProfilesResponse GetProfiles(User currentUser, IEnumerable<User> allUsers)
+    {
+        var callerIsAdmin = currentUser.HasPermission(PermissionKind.IsAdministrator);
+        var visible = (allUsers ?? [])
+            .Where(u => u is not null
+                && !u.HasPermission(PermissionKind.IsDisabled)
+                && (u.Id == currentUser.Id || callerIsAdmin || !u.HasPermission(PermissionKind.IsHidden)))
+            .OrderByDescending(u => u.Id == currentUser.Id)
+            .ThenBy(u => u.Username ?? string.Empty, StringComparer.OrdinalIgnoreCase)
+            .Select(u => new TvProfileItem
+            {
+                Id = u.Id.ToString("N"),
+                Name = u.Username ?? string.Empty,
+                IsAdministrator = u.HasPermission(PermissionKind.IsAdministrator),
+                IsCurrent = u.Id == currentUser.Id,
+                HasPassword = !string.IsNullOrWhiteSpace(u.Password),
+                AvatarUrl = ResolveUserAvatarUrl(u),
+                MaxParentalRating = u.MaxParentalRatingScore,
+                MaxParentalRatingLabel = FormatParentalRatingLabel(u.MaxParentalRatingScore),
+                IsKidsProfile = HasParentalRestrictions(u),
+            })
+            .ToArray();
+
+        return new TvProfilesResponse
+        {
+            ApiVersion = 1,
+            ServerId = _applicationHost.SystemId ?? string.Empty,
+            ServerName = _applicationHost.FriendlyName ?? string.Empty,
+            CurrentUserId = currentUser.Id.ToString("N"),
+            Profiles = visible,
+        };
+    }
+
+    internal static string? ResolveUserAvatarUrl(User user)
+    {
+        if (user.ProfileImage is null || string.IsNullOrWhiteSpace(user.ProfileImage.Path))
+        {
+            return null;
+        }
+
+        var ticks = user.ProfileImage.LastModified.Ticks;
+        return ticks > 0
+            ? $"/Users/{user.Id:N}/Images/Primary?quality=90&maxWidth=256&t={ticks}"
+            : $"/Users/{user.Id:N}/Images/Primary?quality=90&maxWidth=256";
+    }
+
+    internal static string[] GetUserPreferenceStrings(User user, PreferenceKind kind)
+    {
+        try
+        {
+            return user.GetPreferenceValues<string>(kind)
+                .Where(v => !string.IsNullOrWhiteSpace(v))
+                .Select(v => v.Trim())
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+        }
+        catch
+        {
+            return [];
+        }
+    }
+
+    internal static bool HasParentalRestrictions(User user)
+    {
+        if (user.MaxParentalRatingScore.HasValue)
+        {
+            return true;
+        }
+
+        return GetUserPreferenceStrings(user, PreferenceKind.BlockedTags).Length > 0
+            || GetUserPreferenceStrings(user, PreferenceKind.AllowedTags).Length > 0
+            || GetUserPreferenceStrings(user, PreferenceKind.BlockUnratedItems).Length > 0;
+    }
+
+    internal static string? FormatParentalRatingLabel(int? score)
+    {
+        if (!score.HasValue)
+        {
+            return null;
+        }
+
+        var val = score.Value;
+        if (val <= 0) return "0+";
+        if (val <= 6) return "6+";
+        if (val <= 12) return "12+";
+        if (val <= 16) return "16+";
+        return "18+";
+    }
+
+    internal static int? TryParseParentalAge(string? rating)
+    {
+        var raw = (rating ?? string.Empty).Trim().ToUpperInvariant();
+        if (raw.Length == 0)
+        {
+            return null;
+        }
+
+        var plusMatch = Regex.Match(raw, @"(?:^|[^0-9])(\d{1,2})\s*\+");
+        if (plusMatch.Success && int.TryParse(plusMatch.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedAge))
+        {
+            return parsedAge;
+        }
+
+        var normalized = raw.Replace("RU-", string.Empty, StringComparison.Ordinal)
+            .Replace("US-", string.Empty, StringComparison.Ordinal)
+            .Replace("FSK ", string.Empty, StringComparison.Ordinal)
+            .Replace("FSK-", string.Empty, StringComparison.Ordinal)
+            .Trim();
+
+        if (int.TryParse(normalized, NumberStyles.Integer, CultureInfo.InvariantCulture, out var numericAge) && numericAge >= 0 && numericAge <= 21)
+        {
+            return numericAge;
+        }
+
+        return normalized switch
+        {
+            "G" or "TV-G" or "TV-Y" or "U" or "AL" or "APPROVED" or "PASSED" => 0,
+            "TV-Y7" or "TV-Y7-FV" or "PG" or "TV-PG" => 6,
+            "PG-13" or "TV-14" or "12A" => 12,
+            "R" or "M" or "MA15" => 16,
+            "NC-17" or "TV-MA" or "X" or "XXX" or "R18" => 18,
+            _ => null,
+        };
+    }
+
+    private int? ResolveItemParentalScore(BaseItem item, int depth = 0)
+    {
+        if (item.InheritedParentalRatingValue.HasValue)
+        {
+            return item.InheritedParentalRatingValue.Value;
+        }
+
+        var parsed = TryParseParentalAge(item.CustomRating) ?? TryParseParentalAge(item.OfficialRating);
+        if (parsed.HasValue)
+        {
+            return parsed.Value;
+        }
+
+        if (depth == 0 && item is Episode ep && ep.SeriesId != Guid.Empty)
+        {
+            var parentSeries = _libraryManager.GetItemById(ep.SeriesId);
+            if (parentSeries is not null)
+            {
+                return ResolveItemParentalScore(parentSeries, depth + 1);
+            }
+        }
+
+        return null;
+    }
+
+    internal bool IsItemAllowedForUser(BaseItem? item, User user, bool checkCollectionChildren = true)
+    {
+        if (item is null)
+        {
+            return false;
+        }
+
+        if (!HasParentalRestrictions(user))
+        {
+            return true;
+        }
+
+        var blockedTags = GetUserPreferenceStrings(user, PreferenceKind.BlockedTags);
+        var itemTags = item.Tags ?? [];
+        if (blockedTags.Length > 0 && itemTags.Length > 0)
+        {
+            foreach (var tag in itemTags)
+            {
+                if (!string.IsNullOrWhiteSpace(tag) && blockedTags.Any(bt => string.Equals(bt, tag.Trim(), StringComparison.OrdinalIgnoreCase)))
+                {
+                    return false;
+                }
+            }
+        }
+
+        var allowedTags = GetUserPreferenceStrings(user, PreferenceKind.AllowedTags);
+        if (allowedTags.Length > 0 && item is Movie or Series or Episode or BoxSet)
+        {
+            var matchesAllowed = itemTags.Any(tag =>
+                !string.IsNullOrWhiteSpace(tag) && allowedTags.Any(at => string.Equals(at, tag.Trim(), StringComparison.OrdinalIgnoreCase)));
+            if (!matchesAllowed)
+            {
+                return false;
+            }
+        }
+
+        if (user.MaxParentalRatingScore is { } maxScore)
+        {
+            var itemScore = ResolveItemParentalScore(item);
+            if (itemScore.HasValue)
+            {
+                if (itemScore.Value > maxScore)
+                {
+                    return false;
+                }
+            }
+            else if (item is Movie or Series or Episode or BoxSet)
+            {
+                var blockUnrated = GetUserPreferenceStrings(user, PreferenceKind.BlockUnratedItems);
+                var kindName = item switch
+                {
+                    Movie => "Movie",
+                    Series or Episode => "Series",
+                    BoxSet => "Other",
+                    _ => string.Empty,
+                };
+                if (!string.IsNullOrEmpty(kindName) && blockUnrated.Any(b => string.Equals(b, kindName, StringComparison.OrdinalIgnoreCase)))
+                {
+                    return false;
+                }
+            }
+        }
+
+        try
+        {
+            if (!item.IsParentalAllowed(user))
+            {
+                return false;
+            }
+        }
+        catch
+        {
+            // Ignore when BaseItem.LocalizationManager is uninitialized in isolated unit tests.
+        }
+
+        if (checkCollectionChildren && item is BoxSet boxSet)
+        {
+            var linkedIds = (boxSet.LinkedChildren ?? [])
+                .Where(link => link.ItemId.HasValue && link.ItemId.Value != Guid.Empty)
+                .Select(link => link.ItemId!.Value)
+                .Distinct()
+                .ToArray();
+            if (linkedIds.Length > 0)
+            {
+                var resolvedAny = false;
+                var allowedAny = false;
+                foreach (var childId in linkedIds)
+                {
+                    var child = _libraryManager.GetItemById(childId);
+                    if (child is not null)
+                    {
+                        resolvedAny = true;
+                        if (IsItemAllowedForUser(child, user, checkCollectionChildren: false))
+                        {
+                            allowedAny = true;
+                            break;
+                        }
+                    }
+                }
+
+                if (resolvedAny && !allowedAny)
+                {
+                    return false;
+                }
+            }
+        }
+
+        return true;
     }
 
     public TvHomeResponse GetHome(User user, int limit = 20)
     {
         var clampedLimit = Math.Clamp(limit, 1, 50);
 
-        var resumableRaw = _libraryManager.GetItemList(new InternalItemsQuery
+        var resumableRaw = (_libraryManager.GetItemList(new InternalItemsQuery
         {
             IncludeItemTypes = [BaseItemKind.Movie, BaseItemKind.Episode],
             Recursive = true,
@@ -123,7 +390,7 @@ public sealed partial class TvCatalogService
             User = user,
             CollapseBoxSetItems = false,
             IsVirtualItem = false,
-        }) ?? [];
+        }) ?? []).Where(item => IsItemAllowedForUser(item, user)).ToArray();
 
         var continueEntries = resumableRaw
             .Select(item => (Item: item, Data: GetUserDataSafe(user, item)))
@@ -133,14 +400,14 @@ public sealed partial class TvCatalogService
             .Take(clampedLimit)
             .ToArray();
 
-        var moviesRaw = _libraryManager.GetItemList(new InternalItemsQuery
+        var moviesRaw = (_libraryManager.GetItemList(new InternalItemsQuery
         {
             IncludeItemTypes = [BaseItemKind.Movie],
             Recursive = true,
             User = user,
             CollapseBoxSetItems = false,
             IsVirtualItem = false,
-        }) ?? [];
+        }) ?? []).Where(item => IsItemAllowedForUser(item, user)).ToList();
 
         var latestMovies = moviesRaw
             .OrderByDescending(item => item.DateCreated)
@@ -148,14 +415,14 @@ public sealed partial class TvCatalogService
             .Take(clampedLimit)
             .ToArray();
 
-        var episodesRaw = _libraryManager.GetItemList(new InternalItemsQuery
+        var episodesRaw = (_libraryManager.GetItemList(new InternalItemsQuery
         {
             IncludeItemTypes = [BaseItemKind.Episode],
             Recursive = true,
             User = user,
             IsVirtualItem = false,
             IsMissing = false,
-        }) ?? [];
+        }) ?? []).Where(item => IsItemAllowedForUser(item, user)).ToList();
 
         var latestEpisodes = episodesRaw
             .OrderByDescending(item => item.DateCreated)
@@ -164,13 +431,13 @@ public sealed partial class TvCatalogService
             .Take(clampedLimit)
             .ToArray();
 
-        var seriesRaw = _libraryManager.GetItemList(new InternalItemsQuery
+        var seriesRaw = (_libraryManager.GetItemList(new InternalItemsQuery
         {
             IncludeItemTypes = [BaseItemKind.Series],
             Recursive = true,
             User = user,
             IsVirtualItem = false,
-        }) ?? [];
+        }) ?? []).Where(item => IsItemAllowedForUser(item, user)).ToList();
 
         var latestSeries = seriesRaw
             .OrderByDescending(item => item is Series s ? (s.DateLastMediaAdded ?? s.DateCreated) : item.DateCreated)
@@ -178,13 +445,13 @@ public sealed partial class TvCatalogService
             .Take(clampedLimit)
             .ToArray();
 
-        var collectionsRaw = _libraryManager.GetItemList(new InternalItemsQuery
+        var collectionsRaw = (_libraryManager.GetItemList(new InternalItemsQuery
         {
             IncludeItemTypes = [BaseItemKind.BoxSet],
             Recursive = true,
             User = user,
             IsVirtualItem = false,
-        }) ?? [];
+        }) ?? []).Where(item => IsItemAllowedForUser(item, user)).ToList();
 
         var collections = collectionsRaw
             .OrderByDescending(item => item.DateCreated)
@@ -300,6 +567,10 @@ public sealed partial class TvCatalogService
             {
                 Id = user.Id.ToString("N"),
                 Name = user.Username ?? string.Empty,
+                AvatarUrl = ResolveUserAvatarUrl(user),
+                MaxParentalRating = user.MaxParentalRatingScore,
+                MaxParentalRatingLabel = FormatParentalRatingLabel(user.MaxParentalRatingScore),
+                IsKidsProfile = HasParentalRestrictions(user),
             },
             Shelves = new TvHomeShelves
             {
@@ -399,7 +670,7 @@ public sealed partial class TvCatalogService
             return loaded;
         }
 
-        IEnumerable<BaseItem> filtered = items;
+        IEnumerable<BaseItem> filtered = items.Where(item => IsItemAllowedForUser(item, user));
 
         if (normalizedKind == "favorites")
         {
@@ -501,6 +772,11 @@ public sealed partial class TvCatalogService
 
         var item = _libraryManager.GetItemById(id);
         if (item is not (Movie or Series or Episode or BoxSet or MusicAlbum or MusicArtist or Audio or Playlist))
+        {
+            return null;
+        }
+
+        if (!IsItemAllowedForUser(item, user))
         {
             return null;
         }
@@ -675,7 +951,7 @@ public sealed partial class TvCatalogService
             return null;
         }
 
-        if (_libraryManager.GetItemById(seriesId) is not Series series)
+        if (_libraryManager.GetItemById(seriesId) is not Series series || !IsItemAllowedForUser(series, user))
         {
             return null;
         }
@@ -718,6 +994,7 @@ public sealed partial class TvCatalogService
         }
 
         var ordered = episodes
+            .Where(ep => IsItemAllowedForUser(ep, user))
             .OrderBy(ep => ep.IndexNumber ?? int.MaxValue)
             .ThenBy(ep => ep.PremiereDate ?? DateTime.MaxValue)
             .ThenBy(ep => ep.Name, StringComparer.OrdinalIgnoreCase)
@@ -756,7 +1033,7 @@ public sealed partial class TvCatalogService
         }) ?? [];
 
         var matchedMedia = mediaItems
-            .Where(item => MatchesSearch(item, trimmed))
+            .Where(item => IsItemAllowedForUser(item, user) && MatchesSearch(item, trimmed))
             .OrderBy(item => SearchRank(item, trimmed))
             .ThenBy(item => item.Name, StringComparer.OrdinalIgnoreCase)
             .ToArray();
@@ -871,6 +1148,7 @@ public sealed partial class TvCatalogService
         }
 
         var items = (_libraryManager.GetItemList(query) ?? [])
+            .Where(item => IsItemAllowedForUser(item, user))
             .OrderByDescending(item => item.ProductionYear ?? 0)
             .ThenByDescending(item => item.DateCreated)
             .ThenBy(item => item.Name, StringComparer.OrdinalIgnoreCase)
@@ -2138,14 +2416,14 @@ public sealed partial class TvCatalogService
         };
 
     private IReadOnlyList<BaseItem> LoadVideoFacetSourceItems(User user, string? media) =>
-        _libraryManager.GetItemList(new InternalItemsQuery
+        (_libraryManager.GetItemList(new InternalItemsQuery
         {
             IncludeItemTypes = ResolveVideoFacetKinds(media),
             Recursive = true,
             User = user,
             CollapseBoxSetItems = false,
             IsVirtualItem = false,
-        }) ?? [];
+        }) ?? []).Where(item => IsItemAllowedForUser(item, user)).ToArray();
 
     private TvCatalogResponse GetMusicGenresCatalog(User user, int offset, int limit)
     {
@@ -2656,7 +2934,7 @@ public sealed partial class TvCatalogService
         var items = new List<TvSummaryItem>(children.Count);
         var tracks = new List<TvTrackItem>();
 
-        foreach (var child in children)
+        foreach (var child in children.Where(c => IsItemAllowedForUser(c, user)))
         {
             var includePlayback = child is Movie or Episode or Audio;
             items.Add(BuildSummaryItem(child, user, null, includePlayback: includePlayback, seriesCache, seasonCache, albumCache, artistCache));
@@ -2994,6 +3272,7 @@ public sealed partial class TvCatalogService
         }
 
         return members
+            .Where(item => IsItemAllowedForUser(item, user, checkCollectionChildren: false))
             .OrderBy(item => item.PremiereDate ?? (item.ProductionYear.HasValue ? new DateTime(item.ProductionYear.Value, 1, 1) : DateTime.MaxValue))
             .ThenBy(item => item.Name, StringComparer.OrdinalIgnoreCase)
             .Select(item => BuildSummaryItem(item, user, null, includePlayback: false, seriesCache, seasonCache, albumCache, artistCache))

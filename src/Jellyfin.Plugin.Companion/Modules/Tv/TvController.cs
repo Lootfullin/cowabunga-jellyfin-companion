@@ -48,6 +48,16 @@ public sealed class TvController : ControllerBase
         return Ok(_catalog.GetStatus(user));
     }
 
+    [HttpGet("profiles")]
+    public async Task<ActionResult<TvProfilesResponse>> GetProfiles()
+    {
+        if (!IsTvApiEnabled()) return NotFound();
+        var user = await ResolveUserAsync().ConfigureAwait(false);
+        if (user is null) return Unauthorized();
+        var users = _userManager.GetUsers() ?? [];
+        return Ok(_catalog.GetProfiles(user, users));
+    }
+
     [HttpGet("diagnostics")]
     public async Task<ActionResult<TvDiagnosticsResponse>> GetDiagnostics()
     {
