@@ -787,12 +787,12 @@ public sealed class TvCatalogExpandedTests
         using var context = new CompanionTestContext();
         var admin = CreateUser("Alex", isAdmin: true);
         admin.Password = "hashed-pw";
-        admin.ProfileImage = new ImageInfo("/avatars/alex.jpg");
+        admin.ProfileImage = new Jellyfin.Database.Implementations.Entities.ImageInfo("/avatars/alex.jpg");
 
         var kid = CreateUser("Masha", isAdmin: false);
         kid.MaxParentalRatingScore = 6;
-        kid.SetPreference(PreferenceKind.BlockedTags, ["horror"]);
-        kid.SetPreference(PreferenceKind.BlockUnratedItems, ["Movie"]);
+        kid.Preferences.Add(new Preference(PreferenceKind.BlockedTags, "horror"));
+        kid.Preferences.Add(new Preference(PreferenceKind.BlockUnratedItems, "Movie"));
 
         var hiddenUser = CreateUser("Secret", isAdmin: false);
         hiddenUser.Permissions.Add(new Permission(PermissionKind.IsHidden, true));
@@ -800,8 +800,23 @@ public sealed class TvCatalogExpandedTests
         var disabledUser = CreateUser("OldGuest", isAdmin: false);
         disabledUser.Permissions.Add(new Permission(PermissionKind.IsDisabled, true));
 
-        var (service, controller, _, _, userManager, _) = CreateHarness(context, kid);
+        var (service, _, _, _, _, _, _) = CreateHarness(context, kid);
+        var userManager = new Mock<IUserManager>();
+        userManager.Setup(m => m.GetUserById(kid.Id)).Returns(kid);
         userManager.Setup(m => m.GetUsers()).Returns([admin, kid, hiddenUser, disabledUser]);
+        var controller = new TvController(service, userManager.Object)
+        {
+            ControllerContext = new ControllerContext
+            {
+                HttpContext = new DefaultHttpContext
+                {
+                    User = new ClaimsPrincipal(new ClaimsIdentity(
+                    [
+                        new Claim("Jellyfin-UserId", kid.Id.ToString("N")),
+                    ], "Jellyfin")),
+                },
+            },
+        };
 
         // 1. /status exposes kids profile metadata & rating label
         var status = service.GetStatus(kid);
