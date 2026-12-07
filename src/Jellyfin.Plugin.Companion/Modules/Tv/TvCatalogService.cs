@@ -333,7 +333,7 @@ public sealed partial class TvCatalogService
 
         try
         {
-            if (!item.IsParentalAllowed(user))
+            if (!item.IsParentalAllowed(user, false))
             {
                 return false;
             }
