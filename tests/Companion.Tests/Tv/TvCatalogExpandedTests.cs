@@ -673,7 +673,7 @@ public sealed class TvCatalogExpandedTests
         var adminOk = Assert.IsType<OkObjectResult>((await adminController.GetDiagnostics()).Result);
         var adminDiag = Assert.IsType<TvDiagnosticsResponse>(adminOk.Value);
         Assert.Equal(1, adminDiag.ApiVersion);
-        Assert.Equal("1.4.0", adminDiag.CompanionVersion);
+        Assert.Equal("1.5.0", adminDiag.CompanionVersion);
         Assert.Equal("srv-99999", adminDiag.ServerId);
         Assert.Equal("Admin", adminDiag.UserName);
         Assert.True(adminDiag.IsAdministrator);
@@ -969,5 +969,37 @@ public sealed class TvCatalogExpandedTests
         Assert.Null(cfgKid.Url);
         Assert.Null(cfgKid.ApiKey);
         Assert.Null(cfgKid.PathMappings);
+    }
+
+    [Fact]
+    public void CatalogYearAscDescAndDirectionalSortsOrderItemsCorrectly()
+    {
+        using var context = new CompanionTestContext();
+        var user = CreateUser();
+        var (service, _, _, _, _, eventHub, _) = CreateHarness(context, user);
+        using var _hub = eventHub;
+
+        var mOld = new Movie { Id = Guid.NewGuid(), Name = "Metropolis", ProductionYear = 1927, CommunityRating = 8.3f, DateCreated = new DateTime(2025, 3, 1) };
+        var mMid = new Movie { Id = Guid.NewGuid(), Name = "Princess Mononoke", ProductionYear = 1997, CommunityRating = 8.4f, DateCreated = new DateTime(2025, 1, 1) };
+        var mNew = new Movie { Id = Guid.NewGuid(), Name = "Dune: Part Two", ProductionYear = 2024, CommunityRating = 8.5f, DateCreated = new DateTime(2025, 4, 1) };
+        var mNoYear = new Movie { Id = Guid.NewGuid(), Name = "Unknown Era", ProductionYear = null, CommunityRating = null, DateCreated = new DateTime(2025, 2, 1) };
+
+        context.Manager.Setup(m => m.GetItemList(It.Is<InternalItemsQuery>(q => q.IncludeItemTypes.Contains(BaseItemKind.Movie))))
+            .Returns([mMid, mNoYear, mNew, mOld]);
+
+        var yearAsc = service.GetCatalog(user, "movies", sort: "year_asc")!;
+        Assert.Equal(["Metropolis", "Princess Mononoke", "Dune: Part Two", "Unknown Era"], yearAsc.Items.Select(i => i.Title).ToArray());
+
+        var yearDesc = service.GetCatalog(user, "movies", sort: "year_desc")!;
+        Assert.Equal(["Dune: Part Two", "Princess Mononoke", "Metropolis", "Unknown Era"], yearDesc.Items.Select(i => i.Title).ToArray());
+
+        var titleDesc = service.GetCatalog(user, "movies", sort: "title_desc")!;
+        Assert.Equal(["Unknown Era", "Princess Mononoke", "Metropolis", "Dune: Part Two"], titleDesc.Items.Select(i => i.Title).ToArray());
+
+        var ratingAsc = service.GetCatalog(user, "movies", sort: "rating_asc")!;
+        Assert.Equal(["Metropolis", "Princess Mononoke", "Dune: Part Two", "Unknown Era"], ratingAsc.Items.Select(i => i.Title).ToArray());
+
+        var recentAsc = service.GetCatalog(user, "movies", sort: "recent_asc")!;
+        Assert.Equal(["Princess Mononoke", "Unknown Era", "Metropolis", "Dune: Part Two"], recentAsc.Items.Select(i => i.Title).ToArray());
     }
 }

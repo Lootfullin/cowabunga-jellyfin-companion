@@ -292,6 +292,51 @@ public partial class RussianSeriesProvider : IRemoteMetadataProvider<Series, Ser
         }
     }
 
+    private async Task<int?> SearchTmdbSeriesIdAsync(
+        Configuration.PluginConfiguration config,
+        string tmdbApiKey,
+        string name,
+        int? year,
+        string language,
+        CancellationToken cancellationToken)
+    {
+        var query = Uri.EscapeDataString(name);
+        var searchUrl = $"{TmdbApiBase}/search/tv?api_key={Uri.EscapeDataString(tmdbApiKey)}&language={language}&query={query}";
+        _logger.LogInformation("RussianMetadata (Series): TMDB search URL (without key): {Url}", CompanionHttpClientFactory.MaskApiKey(searchUrl));
+        _logger.LogInformation("RussianMetadata (Series): TMDB search by name ({Language}): {Name}", language, name);
+
+        using var searchResponse = await _httpClients.SendTmdbGetAsync(config, searchUrl, TmdbTimeout, _logger, cancellationToken).ConfigureAwait(false);
+        _logger.LogInformation("RussianMetadata (Series): TMDB search response status: {Status}", (int)searchResponse.StatusCode);
+        if (!searchResponse.IsSuccessStatusCode)
+        {
+            _logger.LogWarning("RussianMetadata (Series): TMDB search ({Language}) failed ({Status})", language, searchResponse.StatusCode);
+            return null;
+        }
+
+        var searchJson = await searchResponse.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+        var searchResult = JsonSerializer.Deserialize<SeriesTmdbTvSearchResponse>(searchJson, JsonOptions.Default);
+        var selected = SeriesLookup.SelectCandidate(
+            searchResult?.Results,
+            new SeriesLookup(name, year));
+        if (selected is not null)
+        {
+            _logger.LogInformation(
+                "RussianMetadata (Series): TMDB search ({Language}) — {Name} ({Year}) safely matched ID={Id}",
+                language,
+                name,
+                year,
+                selected.Id);
+            return selected.Id;
+        }
+
+        _logger.LogWarning(
+            "RussianMetadata (Series): TMDB search ({Language}) by name was empty or ambiguous for {Name} ({Year})",
+            language,
+            name,
+            year);
+        return null;
+    }
+
     private async Task<bool> TryTmdbSeries(
         string name,
         int? year,
@@ -327,40 +372,16 @@ public partial class RussianSeriesProvider : IRemoteMetadataProvider<Series, Ser
             // Path B: No IMDb ID or not found by IMDb — search by name
             if (tmdbId == null && !string.IsNullOrEmpty(name))
             {
-                var query = Uri.EscapeDataString(name);
-                var searchUrl = $"{TmdbApiBase}/search/tv?api_key={Uri.EscapeDataString(tmdbApiKey)}&language=ru-RU&query={query}";
-                _logger.LogInformation("RussianMetadata (Series): TMDB search URL (without key): {Url}", CompanionHttpClientFactory.MaskApiKey(searchUrl));
-                _logger.LogInformation("RussianMetadata (Series): TMDB search by name: {Name}", name);
-
-                using var searchResponse = await _httpClients.SendTmdbGetAsync(config, searchUrl, TmdbTimeout, _logger, cancellationToken).ConfigureAwait(false);
-                _logger.LogInformation("RussianMetadata (Series): TMDB search response status: {Status}", (int)searchResponse.StatusCode);
-                if (searchResponse.IsSuccessStatusCode)
+                tmdbId = await SearchTmdbSeriesIdAsync(
+                    config, tmdbApiKey, name, year, "ru-RU", cancellationToken).ConfigureAwait(false);
+                if (tmdbId is null)
                 {
-                    var searchJson = await searchResponse.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-                    var searchResult = JsonSerializer.Deserialize<SeriesTmdbTvSearchResponse>(searchJson, JsonOptions.Default);
-                    var selected = SeriesLookup.SelectCandidate(
-                        searchResult?.Results,
-                        new SeriesLookup(name, year));
-                    if (selected is not null)
-                    {
-                        tmdbId = selected.Id;
-                        _logger.LogInformation(
-                            "RussianMetadata (Series): TMDB search — {Name} ({Year}) safely matched ID={Id}",
-                            name,
-                            year,
-                            tmdbId);
-                    }
-                    else
-                    {
-                        _logger.LogWarning(
-                            "RussianMetadata (Series): TMDB search by name was empty or ambiguous for {Name} ({Year})",
-                            name,
-                            year);
-                    }
-                }
-                else
-                {
-                    _logger.LogWarning("RussianMetadata (Series): TMDB search failed ({Status})", searchResponse.StatusCode);
+                    _logger.LogInformation(
+                        "RussianMetadata (Series): TMDB ru-RU search did not match '{Name}' ({Year}); retrying with en-US",
+                        name,
+                        year);
+                    tmdbId = await SearchTmdbSeriesIdAsync(
+                        config, tmdbApiKey, name, year, "en-US", cancellationToken).ConfigureAwait(false);
                 }
             }
 

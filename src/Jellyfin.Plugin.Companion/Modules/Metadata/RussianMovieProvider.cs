@@ -279,6 +279,30 @@ public partial class RussianMovieProvider :
         }
     }
 
+    private async Task<int?> SearchTmdbMovieIdAsync(
+        Configuration.PluginConfiguration config,
+        string tmdbApiKey,
+        MovieLookup lookup,
+        string language,
+        CancellationToken cancellationToken)
+    {
+        var searchUrl = $"{TmdbApiBase}/search/movie?api_key={Uri.EscapeDataString(tmdbApiKey)}&language={language}&query={Uri.EscapeDataString(lookup.Name)}";
+        if (lookup.Year is not null)
+        {
+            searchUrl += $"&year={lookup.Year.Value.ToString(CultureInfo.InvariantCulture)}";
+        }
+
+        using var searchResponse = await _httpClients.SendTmdbGetAsync(config, searchUrl, TmdbTimeout, _logger, cancellationToken).ConfigureAwait(false);
+        if (!searchResponse.IsSuccessStatusCode)
+        {
+            return null;
+        }
+
+        var searchJson = await searchResponse.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+        var searchData = JsonSerializer.Deserialize<TmdbSearchResponse>(searchJson, JsonOptions.Default);
+        return MovieLookup.SelectCandidate(searchData?.Results, lookup)?.Id;
+    }
+
     private async Task<bool> TryTmdbMovie(
         int? knownTmdbId,
         string? imdbId,
@@ -312,18 +336,16 @@ public partial class RussianMovieProvider :
 
             if (resolvedTmdbId is null && !string.IsNullOrWhiteSpace(lookup.Name))
             {
-                var searchUrl = $"{TmdbApiBase}/search/movie?api_key={Uri.EscapeDataString(tmdbApiKey)}&language=ru-RU&query={Uri.EscapeDataString(lookup.Name)}";
-                if (lookup.Year is not null)
+                resolvedTmdbId = await SearchTmdbMovieIdAsync(
+                    config, tmdbApiKey, lookup, "ru-RU", cancellationToken).ConfigureAwait(false);
+                if (resolvedTmdbId is null)
                 {
-                    searchUrl += $"&year={lookup.Year.Value.ToString(CultureInfo.InvariantCulture)}";
-                }
-
-                using var searchResponse = await _httpClients.SendTmdbGetAsync(config, searchUrl, TmdbTimeout, _logger, cancellationToken).ConfigureAwait(false);
-                if (searchResponse.IsSuccessStatusCode)
-                {
-                    var searchJson = await searchResponse.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-                    var searchData = JsonSerializer.Deserialize<TmdbSearchResponse>(searchJson, JsonOptions.Default);
-                    resolvedTmdbId = MovieLookup.SelectCandidate(searchData?.Results, lookup)?.Id;
+                    _logger.LogInformation(
+                        "ChooseYourMeta: TMDB ru-RU search did not match '{Name}' ({Year}); retrying with en-US",
+                        lookup.Name,
+                        lookup.Year);
+                    resolvedTmdbId = await SearchTmdbMovieIdAsync(
+                        config, tmdbApiKey, lookup, "en-US", cancellationToken).ConfigureAwait(false);
                 }
             }
 
