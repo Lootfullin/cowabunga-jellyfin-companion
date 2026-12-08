@@ -20,6 +20,53 @@ public sealed class CompanionController(LibraryPolicy policy, LegacyMigration mi
         PendingImages = images.PendingCount
     });
 
+    [HttpGet("SmbShares")]
+    public ActionResult GetSmbShares()
+    {
+        var host = SmbShareDiscovery.GetPreferredLanHost();
+        if (string.IsNullOrWhiteSpace(host) && HttpContext?.Request?.Host.HasValue == true)
+        {
+            host = HttpContext.Request.Host.Host;
+        }
+
+        var shares = SmbShareDiscovery.DiscoverLocalShares();
+        var locations = new List<string>();
+        foreach (var folder in policy.GetLibraries())
+        {
+            if (folder.Locations is not null)
+            {
+                locations.AddRange(folder.Locations.Where(p => !string.IsNullOrWhiteSpace(p)));
+            }
+        }
+
+        var config = Plugin.GetConfiguration();
+        foreach (var qbitPath in new[] { config.TvQbitMoviePath, config.TvQbitAnimationPath, config.TvQbitSeriesPath, config.TvQbitDownloadPath })
+        {
+            if (!string.IsNullOrWhiteSpace(qbitPath))
+            {
+                locations.Add(qbitPath);
+            }
+        }
+
+        var suggestions = SmbShareDiscovery.MapLibrariesToSmbShares(locations, shares, host);
+        return Ok(new
+        {
+            Host = host,
+            Shares = shares.Select(s => new
+            {
+                s.Name,
+                s.Path,
+                SmbUrl = string.IsNullOrWhiteSpace(host) ? string.Empty : $"smb://{host}/{s.Name}",
+            }),
+            Suggestions = suggestions.Select(m => new
+            {
+                m.ServerPrefix,
+                m.ClientPrefix,
+                m.ShareName,
+            }),
+        });
+    }
+
     [HttpPost("ImportLegacy")]
     public ActionResult ImportLegacy()
     {

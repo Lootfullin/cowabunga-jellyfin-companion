@@ -27,4 +27,17 @@ for (const qbitKey of [
 ]) {
   assert(companion.includes(qbitKey), `Companion page must preserve ${qbitKey}`);
 }
-console.log('PASS: Companion qBittorrent config load/save guards');
+assert(!companion.includes('<textarea id="TvPathMappings"'), 'Companion page must not expose raw => textarea for TvPathMappings');
+for (const marker of [
+  'TvPlaybackModeAuto',
+  'TvPlaybackModeDirect',
+  'id="TvPathBuilderWrap"',
+  'TvPathRows',
+  'TvPathAddRow',
+  'TvPathAutoDetect',
+  "request('SmbShares')",
+  'collectPathMappings',
+]) {
+  assert(companion.includes(marker), `Companion page must include visual path builder marker ${marker}`);
+}
+console.log('PASS: Companion qBittorrent config load/save guards and visual path builder');

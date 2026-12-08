@@ -14,14 +14,35 @@
       #CowabungaCompanionPage nav a:focus-visible {outline:3px solid #c3df38;outline-offset:4px}
       #CowabungaCompanionPage h2 {border-left:3px solid #9cbf21;padding-left:12px}
       #CowabungaCompanionPage #CompanionLibraries input {accent-color:#8754da;width:20px;height:20px}
-      #CowabungaCompanionPage #TvPathMappings {width:100%;max-width:720px;box-sizing:border-box;font-family:monospace;padding:10px 12px;border-radius:8px;background:rgba(255,255,255,.06);color:inherit;border:1px solid rgba(255,255,255,.22);line-height:1.5;resize:vertical}
-      #CowabungaCompanionPage #TvPathMappings:focus-visible {outline:2px solid #c3df38;outline-offset:2px}
+      #CowabungaCompanionPage .tvModeGrid {display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px;max-width:760px;margin:12px 0 16px}
+      #CowabungaCompanionPage .tvModeCard {display:flex;align-items:flex-start;gap:12px;padding:14px 16px;border-radius:12px;border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.04);cursor:pointer;transition:border-color .15s,background .15s}
+      #CowabungaCompanionPage .tvModeCard:hover {background:rgba(255,255,255,.08)}
+      #CowabungaCompanionPage .tvModeCard.is-active {border-color:#9cbf21;background:rgba(156,191,33,.12)}
+      #CowabungaCompanionPage .tvModeCard input[type="radio"] {margin:3px 0 0;accent-color:#9cbf21;width:18px;height:18px;flex:none}
+      #CowabungaCompanionPage .tvModeTitle {display:block;font-weight:600;margin-bottom:4px}
+      #CowabungaCompanionPage .tvModeDesc {display:block;font-size:.88rem;opacity:.82;line-height:1.45}
+      #CowabungaCompanionPage .tvMapWrap {max-width:760px;margin:0 0 18px;padding:16px;border-radius:12px;border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.03)}
+      #CowabungaCompanionPage .tvMapWrap[hidden] {display:none}
+      #CowabungaCompanionPage .tvMapHead {display:grid;grid-template-columns:minmax(0,1fr) 24px minmax(0,1.25fr) 36px;gap:8px;font-size:.84rem;opacity:.75;margin-bottom:8px;padding:0 2px}
+      #CowabungaCompanionPage .tvMapRows {display:flex;flex-direction:column;gap:8px}
+      #CowabungaCompanionPage .tvMapRow {display:grid;grid-template-columns:minmax(0,1fr) 24px minmax(0,1.25fr) 36px;gap:8px;align-items:center}
+      #CowabungaCompanionPage .tvMapInput {width:100%;box-sizing:border-box;padding:9px 11px;border-radius:8px;border:1px solid rgba(255,255,255,.22);background:rgba(255,255,255,.06);color:inherit;font-size:.94rem}
+      #CowabungaCompanionPage .tvMapInput:focus-visible {outline:2px solid #c3df38;outline-offset:2px}
+      #CowabungaCompanionPage .tvMapArrow {text-align:center;opacity:.7;font-weight:600}
+      #CowabungaCompanionPage .tvMapRemove {width:36px;height:36px;border-radius:8px;border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.05);color:inherit;font-size:1.15rem;line-height:1;cursor:pointer}
+      #CowabungaCompanionPage .tvMapRemove:hover {border-color:#ff6b6b;background:rgba(255,107,107,.16);color:#ff8f8f}
+      #CowabungaCompanionPage .tvMapActions {display:flex;flex-wrap:wrap;gap:10px;margin-top:12px}
+      #CowabungaCompanionPage .tvMapBtn {padding:8px 14px;border-radius:8px;border:1px solid rgba(255,255,255,.22);background:rgba(255,255,255,.07);color:inherit;font-size:.9rem;cursor:pointer}
+      #CowabungaCompanionPage .tvMapBtn:hover {background:rgba(255,255,255,.14)}
+      #CowabungaCompanionPage .tvMapBtnAccent {border-color:rgba(156,191,33,.6);background:rgba(156,191,33,.16)}
+      #CowabungaCompanionPage .tvMapBtnAccent:hover {background:rgba(156,191,33,.28)}
+      #CowabungaCompanionPage .tvMapBtn:disabled {opacity:.5;cursor:default}
       #CowabungaCompanionPage .qbitChips {display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
       #CowabungaCompanionPage .qbitChip {padding:4px 10px;border-radius:999px;border:1px solid rgba(156,191,33,.45);background:rgba(156,191,33,.12);color:inherit;font-family:monospace;font-size:.85rem;cursor:pointer}
       #CowabungaCompanionPage .qbitChip:hover {background:rgba(156,191,33,.24)}
       #CowabungaCompanionPage .qbitPreview {margin-top:6px;padding:8px 12px;border-radius:8px;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.12);font-family:monospace;font-size:.86rem;color:#c3df38;word-break:break-all}
       #CowabungaCompanionPage .qbitBlock[hidden] {display:none}
-      @media(max-width:600px) {#CowabungaCompanionPage .companionBrand {align-items:flex-start;flex-direction:column;gap:18px;padding:20px} #CowabungaCompanionPage .companionBrand img {width:104px;height:104px}}
+      @media(max-width:600px) {#CowabungaCompanionPage .companionBrand {align-items:flex-start;flex-direction:column;gap:18px;padding:20px} #CowabungaCompanionPage .companionBrand img {width:104px;height:104px} #CowabungaCompanionPage .tvMapHead {display:none} #CowabungaCompanionPage .tvMapRow {grid-template-columns:1fr 36px} #CowabungaCompanionPage .tvMapArrow {display:none}}
     </style>
     <header class="companionBrand">
       <img id="CompanionLogo" alt="" width="156" height="156" hidden>
@@ -55,12 +76,41 @@
       <div class="checkboxContainer"><label><input is="emby-checkbox" type="checkbox" id="ReplaceExistingImages"><span>Разрешить фоновую замену других сохранённых изображений</span></label></div>
       <p class="fieldDescription">Замена файлов рядом с видео отдельно разрешается в настройках Custom Artwork.</p>
       <h2>Cowabunga TV API</h2>
-      <p class="fieldDescription">Серверный API <code>/Cowabunga/Tv/v1</code> для клиента Cowabunga TV (полки, карточки, WebP-обложки, прогресс просмотра и прямые сетевые пути).</p>
+      <p class="fieldDescription">Серверный API <code>/Cowabunga/Tv/v1</code> для клиента Cowabunga TV (полки, карточки, WebP-обложки, прогресс просмотра и воспроизведение).</p>
       <div class="checkboxContainer"><label><input is="emby-checkbox" type="checkbox" id="EnableTvApi"><span>Включить Cowabunga TV API</span></label></div>
-      <div class="inputContainer">
-        <label class="inputLabel" for="TvPathMappings">Сопоставление путей (по одной строке: серверный путь =&gt; путь для ТВ-клиента)</label>
-        <textarea id="TvPathMappings" rows="4" spellcheck="false" placeholder="P:\ =&gt; /storage/media/P&#10;P:\Movies =&gt; smb://nas/Movies&#10;P:\Series =&gt; smb://nas/Series"></textarea>
-        <div class="fieldDescription">Используется для прямого воспроизведения через системные точки монтирования CIFS/NFS (например, <code>/storage/media/P</code> на CoreELEC) или по SMB/NFS. Если путь не совпал, ТВ-клиент автоматически использует Direct Stream через Jellyfin.</div>
+      <div class="inputContainer" style="margin-top:1em">
+        <div class="inputLabel">Воспроизведение на ТВ</div>
+        <div class="tvModeGrid" role="radiogroup" aria-label="Воспроизведение на ТВ">
+          <label class="tvModeCard is-active" id="TvPlaybackCardAuto">
+            <input type="radio" name="TvPlaybackMode" id="TvPlaybackModeAuto" value="auto" checked>
+            <span>
+              <span class="tvModeTitle">Автоматически через сервер (рекомендуется)</span>
+              <span class="tvModeDesc">Ничего настраивать не нужно: фильмы, сериалы и потоковая загрузка из qBittorrent воспроизводятся напрямую с NAS без потери качества.</span>
+            </span>
+          </label>
+          <label class="tvModeCard" id="TvPlaybackCardDirect">
+            <input type="radio" name="TvPlaybackMode" id="TvPlaybackModeDirect" value="direct">
+            <span>
+              <span class="tvModeTitle">Напрямую по сети (SMB / NFS)</span>
+              <span class="tvModeDesc">Укажите соответствие папок сервера сетевым папкам для прямого доступа приставки к диску NAS.</span>
+            </span>
+          </label>
+        </div>
+        <div id="TvPathBuilderWrap" class="tvMapWrap" hidden>
+          <div class="tvMapHead">
+            <span>Папка на сервере</span>
+            <span></span>
+            <span>Сетевой путь для приставки</span>
+            <span></span>
+          </div>
+          <div id="TvPathRows" class="tvMapRows"></div>
+          <datalist id="TvServerFolderOptions"></datalist>
+          <div class="tvMapActions">
+            <button type="button" id="TvPathAddRow" class="tvMapBtn">+ Добавить папку</button>
+            <button type="button" id="TvPathAutoDetect" class="tvMapBtn tvMapBtnAccent">Найти SMB-папки автоматически</button>
+          </div>
+          <div id="TvPathDetectStatus" class="fieldDescription" role="status" aria-live="polite" style="margin-top:10px"></div>
+        </div>
       </div>
       <h2>qBittorrent для Cowabunga TV</h2>
       <p class="fieldDescription">Укажите qBittorrent один раз здесь — приставки Cowabunga TV в доме смогут автоматически подтягивать эти параметры без набора на экране ТВ (детским профилям данные не передаются).</p>
@@ -134,7 +184,7 @@
         <div class="inputContainer"><label class="inputLabel" for="TvQbitDownloadPath">Общая папка загрузок на сервере (пусто = папка по умолчанию в qBittorrent)</label><input is="emby-input" type="text" id="TvQbitDownloadPath" placeholder="/downloads"></div>
       </div>
       <div class="checkboxContainer" style="margin-top:1em"><label><input is="emby-checkbox" type="checkbox" id="TvQbitAskFolder"><span>Спрашивать папку или категорию на ТВ перед началом скачивания</span></label></div>
-      <p class="fieldDescription">Сетевой путь для прямого воспроизведения закачек на приставке берётся автоматически из таблицы «Сопоставление путей» выше (например, <code>P:\ =&gt; smb://192.168.1.127/Media</code>).</p>
+      <p class="fieldDescription">Потоковое воспроизведение загрузок работает автоматически через сервер — дополнительно настраивать SMB или сетевые пути не требуется.</p>
       <details style="margin:0.8em 0 1.2em">
         <summary style="cursor:pointer;opacity:.8">Дополнительно: явный путь на приставке (если не используется таблица выше)</summary>
         <div class="inputContainer" style="margin-top:.8em"><label class="inputLabel" for="TvQbitClientPath">Явный путь на ТВ-приставке (необязательно)</label><input is="emby-input" type="text" id="TvQbitClientPath" placeholder="smb://nas/Media/Downloads"></div>
@@ -185,28 +235,181 @@
       }); table.appendChild(body); host.appendChild(table);
       if (!rows.length) { const p = document.createElement('p'); p.textContent = 'Сначала добавьте медиатеки фильмов или сериалов в Jellyfin.'; host.appendChild(p); }
     }
-    function formatMappings(mappings) {
-      return (mappings || []).filter(function (entry) {
-        return entry && entry.ServerPrefix && entry.ClientPrefix;
-      }).map(function (entry) {
-        return entry.ServerPrefix + ' => ' + entry.ClientPrefix;
-      }).join('\n');
+    function defaultSmbHost() {
+      const host = (window.location && window.location.hostname) ? window.location.hostname : '';
+      return (!host || host === 'localhost' || host === '127.0.0.1' || host === '::1') ? '192.168.1.127' : host;
     }
-    function parseMappings(text) {
+    function setDetectStatus(text) {
+      const el = page.querySelector('#TvPathDetectStatus');
+      if (el) el.textContent = text || '';
+    }
+    function getPlaybackMode() {
+      const direct = page.querySelector('#TvPlaybackModeDirect');
+      return direct && direct.checked ? 'direct' : 'auto';
+    }
+    function setPlaybackMode(mode) {
+      const isDirect = mode === 'direct';
+      page.querySelector('#TvPlaybackModeAuto').checked = !isDirect;
+      page.querySelector('#TvPlaybackModeDirect').checked = isDirect;
+      page.querySelector('#TvPlaybackCardAuto').classList.toggle('is-active', !isDirect);
+      page.querySelector('#TvPlaybackCardDirect').classList.toggle('is-active', isDirect);
+      page.querySelector('#TvPathBuilderWrap').hidden = !isDirect;
+      if (isDirect && !page.querySelector('#TvPathRows').children.length) {
+        addPathMappingRow('', '');
+      }
+    }
+    function addPathMappingRow(serverPrefix, clientPrefix, focusServer) {
+      const host = page.querySelector('#TvPathRows');
+      const row = document.createElement('div');
+      row.className = 'tvMapRow';
+      const serverInput = document.createElement('input');
+      serverInput.type = 'text';
+      serverInput.className = 'tvMapInput tvMapServer';
+      serverInput.setAttribute('list', 'TvServerFolderOptions');
+      serverInput.setAttribute('spellcheck', 'false');
+      serverInput.setAttribute('aria-label', 'Папка на сервере');
+      serverInput.placeholder = 'P:\\Movies';
+      serverInput.value = serverPrefix || '';
+      const arrow = document.createElement('span');
+      arrow.className = 'tvMapArrow';
+      arrow.setAttribute('aria-hidden', 'true');
+      arrow.textContent = '→';
+      const clientInput = document.createElement('input');
+      clientInput.type = 'text';
+      clientInput.className = 'tvMapInput tvMapClient';
+      clientInput.setAttribute('spellcheck', 'false');
+      clientInput.setAttribute('aria-label', 'Сетевой путь для приставки');
+      clientInput.placeholder = 'smb://' + defaultSmbHost() + '/Movies';
+      clientInput.value = clientPrefix || '';
+      const removeBtn = document.createElement('button');
+      removeBtn.type = 'button';
+      removeBtn.className = 'tvMapRemove';
+      removeBtn.setAttribute('aria-label', 'Удалить папку');
+      removeBtn.title = 'Удалить';
+      removeBtn.textContent = '×';
+      removeBtn.addEventListener('click', function () {
+        row.remove();
+        if (!host.children.length) addPathMappingRow('', '');
+      });
+      row.appendChild(serverInput);
+      row.appendChild(arrow);
+      row.appendChild(clientInput);
+      row.appendChild(removeBtn);
+      host.appendChild(row);
+      if (focusServer) serverInput.focus();
+      return row;
+    }
+    function renderPathMappingRows(mappings) {
+      const host = page.querySelector('#TvPathRows');
+      host.replaceChildren();
+      const valid = (mappings || []).map(function (entry) {
+        return {
+          ServerPrefix: (readProp(entry, 'ServerPrefix') || '').trim(),
+          ClientPrefix: (readProp(entry, 'ClientPrefix') || '').trim()
+        };
+      }).filter(function (entry) { return entry.ServerPrefix && entry.ClientPrefix; });
+      valid.forEach(function (entry) { addPathMappingRow(entry.ServerPrefix, entry.ClientPrefix, false); });
+      return valid.length;
+    }
+    function collectPathMappings() {
+      if (getPlaybackMode() !== 'direct') return [];
       const result = [];
-      const lines = (text || '').split(/\r?\n/);
-      for (let i = 0; i < lines.length; i++) {
-        const line = lines[i].trim();
-        if (!line) continue;
-        const idx = line.indexOf('=>');
-        if (idx < 0) throw new Error('Некорректный формат маппинга путей в строке ' + (i + 1) + '. Используйте: Серверный путь => Путь клиента');
-        const serverPrefix = line.slice(0, idx).trim();
-        const clientPrefix = line.slice(idx + 2).trim();
-        if (!serverPrefix || !clientPrefix) throw new Error('Укажите оба пути в строке ' + (i + 1) + ' (Серверный путь => Путь клиента).');
+      const rowEls = Array.from(page.querySelectorAll('#TvPathRows .tvMapRow'));
+      for (let i = 0; i < rowEls.length; i++) {
+        const serverPrefix = (rowEls[i].querySelector('.tvMapServer').value || '').trim();
+        const clientPrefix = (rowEls[i].querySelector('.tvMapClient').value || '').trim();
+        if (!serverPrefix && !clientPrefix) continue;
+        if (!serverPrefix || !clientPrefix) {
+          throw new Error('Заполните оба поля в строке ' + (i + 1) + ' (папка на сервере и сетевой путь) или удалите лишнюю строку.');
+        }
         result.push({ ServerPrefix: serverPrefix, ClientPrefix: clientPrefix });
       }
       return result;
     }
+    function renderServerFolderOptions(paths) {
+      const list = page.querySelector('#TvServerFolderOptions');
+      if (!list) return;
+      list.replaceChildren();
+      const seen = new Set();
+      const candidates = [];
+      function addCandidate(val) {
+        const clean = (val || '').trim();
+        if (!clean) return;
+        const key = clean.toLowerCase();
+        if (seen.has(key)) return;
+        seen.add(key);
+        candidates.push(clean);
+      }
+      (paths || []).forEach(function (p) {
+        addCandidate(p);
+        const drive = /^([a-zA-Z]:)[\\/]/.exec((p || '').trim());
+        if (drive) addCandidate(drive[1] + '\\');
+      });
+      candidates.forEach(function (loc) {
+        const opt = document.createElement('option');
+        opt.value = loc;
+        list.appendChild(opt);
+      });
+    }
+    page.querySelector('#TvPlaybackModeAuto').addEventListener('change', function () { setPlaybackMode('auto'); });
+    page.querySelector('#TvPlaybackModeDirect').addEventListener('change', function () { setPlaybackMode('direct'); });
+    page.querySelector('#TvPathAddRow').addEventListener('click', function () { addPathMappingRow('', '', true); });
+    page.querySelector('#TvPathAutoDetect').addEventListener('click', async function () {
+      const btn = page.querySelector('#TvPathAutoDetect');
+      btn.disabled = true;
+      setDetectStatus('Ищем общие SMB-папки на сервере…');
+      try {
+        const data = await request('SmbShares');
+        const suggestions = readProp(data, 'Suggestions') || [];
+        const shares = readProp(data, 'Shares') || [];
+        const rowsHost = page.querySelector('#TvPathRows');
+        const existingRows = Array.from(rowsHost.querySelectorAll('.tvMapRow'));
+        const existingKeys = new Set();
+        existingRows.forEach(function (rowEl) {
+          const s = (rowEl.querySelector('.tvMapServer').value || '').trim();
+          const c = (rowEl.querySelector('.tvMapClient').value || '').trim();
+          if (!s && !c) {
+            rowEl.remove();
+          } else if (s) {
+            existingKeys.add(s.replace(/[\\/]+$/, '').toLowerCase());
+          }
+        });
+        let added = 0;
+        const sourceList = suggestions.length
+          ? suggestions.map(function (item) {
+              return { ServerPrefix: readProp(item, 'ServerPrefix') || '', ClientPrefix: readProp(item, 'ClientPrefix') || '' };
+            })
+          : shares.map(function (item) {
+              return { ServerPrefix: readProp(item, 'Path') || '', ClientPrefix: readProp(item, 'SmbUrl') || '' };
+            });
+        sourceList.forEach(function (item) {
+          const s = (item.ServerPrefix || '').trim();
+          const c = (item.ClientPrefix || '').trim();
+          if (!s || !c) return;
+          const key = s.replace(/[\\/]+$/, '').toLowerCase();
+          if (existingKeys.has(key)) return;
+          existingKeys.add(key);
+          addPathMappingRow(s, c, false);
+          added++;
+        });
+        if (!rowsHost.children.length) addPathMappingRow('', '', false);
+        if (suggestions.length) {
+          setDetectStatus(added > 0
+            ? 'Найдено и заполнено папок: ' + added + '. Нажмите «Сохранить настройки».'
+            : 'Все найденные SMB-папки уже добавлены в список.');
+        } else if (shares.length) {
+          setDetectStatus(added > 0
+            ? 'Найдено общих SMB-папок: ' + added + '. Проверьте пути и нажмите «Сохранить настройки».'
+            : 'Все найденные SMB-папки уже добавлены в список.');
+        } else {
+          setDetectStatus('Общие SMB-папки на сервере не найдены. Добавьте путь вручную или выберите режим «Автоматически через сервер».');
+        }
+      } catch (_) {
+        setDetectStatus('Не удалось получить список SMB-папок с сервера.');
+      } finally {
+        btn.disabled = false;
+      }
+    });
     const qbitTextFields = ['TvQbitUrl','TvQbitApiKey','TvQbitUsername','TvQbitPassword','TvQbitDownloadPath','TvQbitClientPath','TvQbitMoviePath','TvQbitAnimationPath','TvQbitSeriesPath','TvQbitMovieCategory','TvQbitAnimationCategory','TvQbitSeriesCategory'];
     const templatePresets = ['', '{original_title} ({year})', '({year}) {original_title}', '{title} ({year})'];
     function syncQbitModeUi() {
@@ -291,7 +494,9 @@
           page.querySelector('#CompanionEnabled').checked = readProp(config, 'Enabled') === true;
           fields.forEach(function (field) { page.querySelector('#'+field).checked = readProp(config, field) === true; });
           page.querySelector('#EnableTvApi').checked = readProp(config, 'EnableTvApi') !== false;
-          page.querySelector('#TvPathMappings').value = formatMappings(readProp(config, 'TvPathMappings'));
+          const savedMappingsCount = renderPathMappingRows(readProp(config, 'TvPathMappings'));
+          setPlaybackMode(savedMappingsCount > 0 ? 'direct' : 'auto');
+          setDetectStatus('');
           qbitTextFields.forEach(function (key) {
             page.querySelector('#' + key).value = readProp(config, key) || '';
           });
@@ -313,13 +518,19 @@
           logo.onload = function () { logo.hidden = false; };
           logo.src = ApiClient.getUrl('Plugins/' + pluginId + '/' + encodeURIComponent(status.Version) + '/Image');
           const libs = status.Libraries || [];
-          const movieLocs = [], seriesLocs = [];
+          const movieLocs = [], seriesLocs = [], allLocs = [];
           libs.forEach(function (lib) {
             const locs = lib.Locations || [];
             const t = (lib.Type || '').toLowerCase();
+            allLocs.push.apply(allLocs, locs);
             if (t === 'movies' || t === 'mixed') movieLocs.push.apply(movieLocs, locs);
             if (t === 'tvshows' || t === 'mixed') seriesLocs.push.apply(seriesLocs, locs);
           });
+          ['TvQbitMoviePath','TvQbitAnimationPath','TvQbitSeriesPath','TvQbitDownloadPath'].forEach(function (key) {
+            const val = (readProp(config, key) || '').trim();
+            if (val) allLocs.push(val);
+          });
+          renderServerFolderOptions(allLocs);
           renderFolderChips('#TvQbitMovieChips', '#TvQbitMoviePath', movieLocs);
           renderFolderChips('#TvQbitAnimationChips', '#TvQbitAnimationPath', movieLocs);
           renderFolderChips('#TvQbitSeriesChips', '#TvQbitSeriesPath', seriesLocs);
@@ -340,7 +551,7 @@
       if (!configLoaded) { error('Настройки ещё не загружены. Обновите страницу перед сохранением.'); return; }
       Dashboard.showLoadingMsg(); error('');
       try {
-        const tvPathMappings = parseMappings(page.querySelector('#TvPathMappings').value);
+        const tvPathMappings = collectPathMappings();
         const config = await ApiClient.getPluginConfiguration(pluginId);
         config.Enabled = page.querySelector('#CompanionEnabled').checked;
         fields.forEach(function (field) { config[field] = page.querySelector('#'+field).checked; });
