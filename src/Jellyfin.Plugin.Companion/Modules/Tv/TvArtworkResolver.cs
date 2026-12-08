@@ -55,7 +55,7 @@ public sealed class TvArtworkResolver
             var logo = series is not null ? ResolveLogo(series) : null;
             var fanart = ResolveBackdrop(episode)
                 ?? (series is not null ? ResolveBackdrop(series) : null);
-            var thumb = ResolveJellyfinImageUrl(episode, ImageType.Primary, 1280);
+            var thumb = ResolveJellyfinImageUrl(episode, ImageType.Primary, 720);
 
             return new TvArtInfo
             {
@@ -74,39 +74,39 @@ public sealed class TvArtworkResolver
                 Poster = ResolvePoster(seasonItem) ?? (series is not null ? ResolvePoster(series) : null),
                 Logo = ResolveLogo(seasonItem) ?? (series is not null ? ResolveLogo(series) : null),
                 Fanart = ResolveBackdrop(seasonItem) ?? (series is not null ? ResolveBackdrop(series) : null),
-                Thumb = ResolveJellyfinImageUrl(seasonItem, ImageType.Thumb, 1280),
+                Thumb = ResolveJellyfinImageUrl(seasonItem, ImageType.Thumb, 720),
             };
         }
 
         if (item is MusicAlbum albumItem)
         {
-            var primary = ResolveJellyfinImageUrl(albumItem, ImageType.Primary, 600);
+            var primary = ResolveJellyfinImageUrl(albumItem, ImageType.Primary, 480);
             return new TvArtInfo
             {
                 Poster = primary,
                 Logo = ResolveJellyfinImageUrl(albumItem, ImageType.Logo, 600),
                 Fanart = ResolveBackdrop(albumItem),
-                Thumb = ResolveJellyfinImageUrl(albumItem, ImageType.Thumb, 600) ?? primary,
+                Thumb = ResolveJellyfinImageUrl(albumItem, ImageType.Thumb, 480) ?? primary,
             };
         }
 
         if (item is MusicArtist artistItem)
         {
-            var primary = ResolveJellyfinImageUrl(artistItem, ImageType.Primary, 600);
+            var primary = ResolveJellyfinImageUrl(artistItem, ImageType.Primary, 480);
             return new TvArtInfo
             {
                 Poster = primary,
                 Logo = ResolveJellyfinImageUrl(artistItem, ImageType.Logo, 600),
                 Fanart = ResolveBackdrop(artistItem),
-                Thumb = ResolveJellyfinImageUrl(artistItem, ImageType.Thumb, 600) ?? primary,
+                Thumb = ResolveJellyfinImageUrl(artistItem, ImageType.Thumb, 480) ?? primary,
             };
         }
 
         if (item is Audio audioItem)
         {
             var album = parentAlbum ?? ResolveParentAlbum(audioItem);
-            var primary = ResolveJellyfinImageUrl(audioItem, ImageType.Primary, 600)
-                ?? (album is not null ? ResolveJellyfinImageUrl(album, ImageType.Primary, 600) : null);
+            var primary = ResolveJellyfinImageUrl(audioItem, ImageType.Primary, 480)
+                ?? (album is not null ? ResolveJellyfinImageUrl(album, ImageType.Primary, 480) : null);
             return new TvArtInfo
             {
                 Poster = primary,
@@ -120,13 +120,13 @@ public sealed class TvArtworkResolver
 
         if (item is Playlist playlistItem)
         {
-            var primary = ResolveJellyfinImageUrl(playlistItem, ImageType.Primary, 600);
+            var primary = ResolveJellyfinImageUrl(playlistItem, ImageType.Primary, 480);
             return new TvArtInfo
             {
                 Poster = primary,
                 Logo = ResolveJellyfinImageUrl(playlistItem, ImageType.Logo, 600),
                 Fanart = ResolveBackdrop(playlistItem),
-                Thumb = ResolveJellyfinImageUrl(playlistItem, ImageType.Thumb, 600) ?? primary,
+                Thumb = ResolveJellyfinImageUrl(playlistItem, ImageType.Thumb, 480) ?? primary,
             };
         }
 
@@ -135,7 +135,7 @@ public sealed class TvArtworkResolver
             Poster = ResolvePoster(item),
             Logo = ResolveLogo(item),
             Fanart = ResolveBackdrop(item),
-            Thumb = ResolveJellyfinImageUrl(item, ImageType.Thumb, 1280),
+            Thumb = ResolveJellyfinImageUrl(item, ImageType.Thumb, 720),
         };
     }
 
@@ -143,19 +143,19 @@ public sealed class TvArtworkResolver
     {
         if (item is MusicAlbum or MusicArtist)
         {
-            return ResolveJellyfinImageUrl(item, ImageType.Primary, 600);
+            return ResolveJellyfinImageUrl(item, ImageType.Primary, 480);
         }
 
         if (item is Audio audio)
         {
-            var own = ResolveJellyfinImageUrl(audio, ImageType.Primary, 600);
+            var own = ResolveJellyfinImageUrl(audio, ImageType.Primary, 480);
             if (own is not null)
             {
                 return own;
             }
 
             var album = ResolveParentAlbum(audio);
-            return album is not null ? ResolveJellyfinImageUrl(album, ImageType.Primary, 600) : null;
+            return album is not null ? ResolveJellyfinImageUrl(album, ImageType.Primary, 480) : null;
         }
 
         var cloud = ResolveCloudWebp(item, isLogo: false);
@@ -164,7 +164,7 @@ public sealed class TvArtworkResolver
             return cloud;
         }
 
-        return ResolveJellyfinImageUrl(item, ImageType.Primary, 600);
+        return ResolveJellyfinImageUrl(item, ImageType.Primary, 480);
     }
 
     public string? ResolveLogo(BaseItem item)
@@ -244,7 +244,10 @@ public sealed class TvArtworkResolver
         };
 
         var tag = GetCacheTag(item, info);
-        var url = $"/Items/{item.Id:N}/Images/{segment}?format=Webp&maxWidth={maxWidth}";
+        var formatParams = imageType == ImageType.Logo
+            ? $"format=Webp&maxWidth={maxWidth}"
+            : $"format=Jpg&quality=82&maxWidth={maxWidth}";
+        var url = $"/Items/{item.Id:N}/Images/{segment}?{formatParams}";
         return string.IsNullOrEmpty(tag) ? url : $"{url}&tag={Uri.EscapeDataString(tag)}";
     }
 
@@ -262,7 +265,7 @@ public sealed class TvArtworkResolver
         }
 
         var tag = GetCacheTag(item, info);
-        var url = $"/Items/{item.Id:N}/Images/Backdrop/0?format=Webp&maxWidth={maxWidth}";
+        var url = $"/Items/{item.Id:N}/Images/Backdrop/0?format=Jpg&quality=82&maxWidth={maxWidth}";
         return string.IsNullOrEmpty(tag) ? url : $"{url}&tag={Uri.EscapeDataString(tag)}";
     }
 

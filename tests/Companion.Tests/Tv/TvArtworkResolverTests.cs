@@ -111,7 +111,7 @@ public sealed class TvArtworkResolverTests
 
         Assert.Equal("https://artwork.lootfullin.netcraze.pro/Media/_Previews/11/h/poster_big.webp", art.Poster);
         Assert.Equal("https://artwork.lootfullin.netcraze.pro/Media/_Previews/22/h/logo_mid.webp", art.Logo);
-        Assert.Equal($"/Items/{movie.Id:N}/Images/Backdrop/0?format=Webp&maxWidth=1920&tag=tag123", art.Fanart);
+        Assert.Equal($"/Items/{movie.Id:N}/Images/Backdrop/0?format=Jpg&quality=82&maxWidth=1920&tag=tag123", art.Fanart);
     }
 
     [Fact]
@@ -176,10 +176,10 @@ public sealed class TvArtworkResolverTests
         var resolver = new TvArtworkResolver(index, imageProcessor.Object, context.Manager.Object);
         var art = resolver.Resolve(movie);
 
-        Assert.Equal($"/Items/{movie.Id:N}/Images/Primary?format=Webp&maxWidth=600&tag=ptag", art.Poster);
+        Assert.Equal($"/Items/{movie.Id:N}/Images/Primary?format=Jpg&quality=82&maxWidth=480&tag=ptag", art.Poster);
         Assert.Equal($"/Items/{movie.Id:N}/Images/Logo?format=Webp&maxWidth=600&tag=ltag", art.Logo);
-        Assert.Equal($"/Items/{movie.Id:N}/Images/Backdrop/0?format=Webp&maxWidth=1920", art.Fanart);
-        Assert.Equal($"/Items/{movie.Id:N}/Images/Thumb?format=Webp&maxWidth=1280", art.Thumb);
+        Assert.Equal($"/Items/{movie.Id:N}/Images/Backdrop/0?format=Jpg&quality=82&maxWidth=1920", art.Fanart);
+        Assert.Equal($"/Items/{movie.Id:N}/Images/Thumb?format=Jpg&quality=82&maxWidth=720", art.Thumb);
     }
 
     [Fact]
@@ -250,19 +250,19 @@ public sealed class TvArtworkResolverTests
 
         var collectionArt = resolver.Resolve(collection);
         Assert.Equal("https://artwork.lootfullin.netcraze.pro/Media/_Previews/44/h/poster_big.webp", collectionArt.Poster);
-        Assert.Equal($"/Items/{collection.Id:N}/Images/Backdrop/0?format=Webp&maxWidth=1920", collectionArt.Fanart);
+        Assert.Equal($"/Items/{collection.Id:N}/Images/Backdrop/0?format=Jpg&quality=82&maxWidth=1920", collectionArt.Fanart);
 
         var seasonArt = resolver.Resolve(season, parentSeries: series);
-        Assert.Equal($"/Items/{series.Id:N}/Images/Primary?format=Webp&maxWidth=600", seasonArt.Poster);
+        Assert.Equal($"/Items/{series.Id:N}/Images/Primary?format=Jpg&quality=82&maxWidth=480", seasonArt.Poster);
         Assert.Equal("https://artwork.lootfullin.netcraze.pro/Media/_Previews/55/h/logo_full.webp", seasonArt.Logo);
 
         var episodeArt = resolver.Resolve(episode);
-        Assert.Equal($"/Items/{episode.Id:N}/Images/Primary?format=Webp&maxWidth=1280", episodeArt.Thumb);
-        Assert.Equal($"/Items/{series.Id:N}/Images/Primary?format=Webp&maxWidth=600", episodeArt.Poster);
+        Assert.Equal($"/Items/{episode.Id:N}/Images/Primary?format=Jpg&quality=82&maxWidth=720", episodeArt.Thumb);
+        Assert.Equal($"/Items/{series.Id:N}/Images/Primary?format=Jpg&quality=82&maxWidth=480", episodeArt.Poster);
         Assert.Equal("https://artwork.lootfullin.netcraze.pro/Media/_Previews/55/h/logo_full.webp", episodeArt.Logo);
-        Assert.Equal($"/Items/{series.Id:N}/Images/Backdrop/0?format=Webp&maxWidth=1920", episodeArt.Fanart);
+        Assert.Equal($"/Items/{series.Id:N}/Images/Backdrop/0?format=Jpg&quality=82&maxWidth=1920", episodeArt.Fanart);
 
-        Assert.Equal($"/Items/{person.Id:N}/Images/Primary?format=Webp&maxWidth=300", resolver.ResolvePortrait(person));
+        Assert.Equal($"/Items/{person.Id:N}/Images/Primary?format=Jpg&quality=82&maxWidth=300", resolver.ResolvePortrait(person));
     }
 
     [Fact]
@@ -310,22 +310,22 @@ public sealed class TvArtworkResolverTests
         var resolver = new TvArtworkResolver(index, null, context.Manager.Object);
 
         var artistArt = resolver.Resolve(artist);
-        Assert.Equal($"/Items/{artist.Id:N}/Images/Primary?format=Webp&maxWidth=600", artistArt.Poster);
-        Assert.Equal($"/Items/{artist.Id:N}/Images/Primary?format=Webp&maxWidth=600", artistArt.Thumb);
-        Assert.Equal($"/Items/{artist.Id:N}/Images/Backdrop/0?format=Webp&maxWidth=1920", artistArt.Fanart);
+        Assert.Equal($"/Items/{artist.Id:N}/Images/Primary?format=Jpg&quality=82&maxWidth=480", artistArt.Poster);
+        Assert.Equal($"/Items/{artist.Id:N}/Images/Primary?format=Jpg&quality=82&maxWidth=480", artistArt.Thumb);
+        Assert.Equal($"/Items/{artist.Id:N}/Images/Backdrop/0?format=Jpg&quality=82&maxWidth=1920", artistArt.Fanart);
 
         var albumArt = resolver.Resolve(album);
-        Assert.Equal($"/Items/{album.Id:N}/Images/Primary?format=Webp&maxWidth=600", albumArt.Poster);
-        Assert.Equal($"/Items/{album.Id:N}/Images/Primary?format=Webp&maxWidth=600", albumArt.Thumb);
-        Assert.Equal($"/Items/{album.Id:N}/Images/Backdrop/0?format=Webp&maxWidth=1920", albumArt.Fanart);
+        Assert.Equal($"/Items/{album.Id:N}/Images/Primary?format=Jpg&quality=82&maxWidth=480", albumArt.Poster);
+        Assert.Equal($"/Items/{album.Id:N}/Images/Primary?format=Jpg&quality=82&maxWidth=480", albumArt.Thumb);
+        Assert.Equal($"/Items/{album.Id:N}/Images/Backdrop/0?format=Jpg&quality=82&maxWidth=1920", albumArt.Fanart);
 
         var ownTrackArt = resolver.Resolve(trackWithArt);
-        Assert.Equal($"/Items/{trackWithArt.Id:N}/Images/Primary?format=Webp&maxWidth=600", ownTrackArt.Poster);
+        Assert.Equal($"/Items/{trackWithArt.Id:N}/Images/Primary?format=Jpg&quality=82&maxWidth=480", ownTrackArt.Poster);
 
         var fallbackTrackArt = resolver.Resolve(trackWithoutArt);
-        Assert.Equal($"/Items/{album.Id:N}/Images/Primary?format=Webp&maxWidth=600", fallbackTrackArt.Poster);
-        Assert.Equal($"/Items/{album.Id:N}/Images/Primary?format=Webp&maxWidth=600", fallbackTrackArt.Thumb);
-        Assert.Equal($"/Items/{album.Id:N}/Images/Backdrop/0?format=Webp&maxWidth=1920", fallbackTrackArt.Fanart);
+        Assert.Equal($"/Items/{album.Id:N}/Images/Primary?format=Jpg&quality=82&maxWidth=480", fallbackTrackArt.Poster);
+        Assert.Equal($"/Items/{album.Id:N}/Images/Primary?format=Jpg&quality=82&maxWidth=480", fallbackTrackArt.Thumb);
+        Assert.Equal($"/Items/{album.Id:N}/Images/Backdrop/0?format=Jpg&quality=82&maxWidth=1920", fallbackTrackArt.Fanart);
     }
 
     private sealed class ManifestHandler(ArtworkManifest manifest) : HttpMessageHandler

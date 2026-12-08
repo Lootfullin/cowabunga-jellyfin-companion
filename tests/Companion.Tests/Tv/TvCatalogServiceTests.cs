@@ -226,7 +226,7 @@ public sealed class TvCatalogServiceTests
         var okResult = Assert.IsType<OkObjectResult>((await controller.GetStatus()).Result);
         var status = Assert.IsType<TvStatusResponse>(okResult.Value);
         Assert.Equal(1, status.ApiVersion);
-        Assert.Equal("1.5.1", status.CompanionVersion);
+        Assert.Equal("1.5.2", status.CompanionVersion);
         Assert.True(status.Enabled);
         Assert.Equal("srv-12345", status.ServerId);
         Assert.Equal(admin.Id.ToString("N"), status.UserId);
@@ -305,6 +305,7 @@ public sealed class TvCatalogServiceTests
 
         // Changing playback position changes revision
         resumeData.PlaybackPositionTicks = TimeSpan.FromMinutes(30).Ticks;
+        service.InvalidateCache(user.Id);
         var home3 = service.GetHome(user, limit: 20);
         Assert.NotEqual(home1.Revision, home3.Revision);
 
@@ -388,7 +389,7 @@ public sealed class TvCatalogServiceTests
         Assert.Equal(8.6, card.Ratings["tmdb"]);
         Assert.Equal(["Christopher Nolan"], card.Director);
         Assert.Equal("Cooper", Assert.Single(card.Cast).Role);
-        Assert.Equal($"/Items/{mcconaughey.Id:N}/Images/Primary?format=Webp&maxWidth=300", card.Cast[0].Portrait);
+        Assert.Equal($"/Items/{mcconaughey.Id:N}/Images/Primary?format=Jpg&quality=82&maxWidth=300", card.Cast[0].Portrait);
 
         // Series card + Season episodes with playback
         context.Config.TvPathMappings = [new TvPathMapping { ServerPrefix = @"P:\Series", ClientPrefix = "smb://nas/Series" }];
@@ -450,7 +451,7 @@ public sealed class TvCatalogServiceTests
         var byPerson = service.Search(user, "вильнёв", 20);
         var foundPerson = Assert.Single(byPerson.People);
         Assert.Equal("Дени Вильнёв", foundPerson.Name);
-        Assert.Equal($"/Items/{person.Id:N}/Images/Primary?format=Webp&maxWidth=300", foundPerson.Portrait);
+        Assert.Equal($"/Items/{person.Id:N}/Images/Primary?format=Jpg&quality=82&maxWidth=300", foundPerson.Portrait);
     }
 
     [Fact]
@@ -765,6 +766,7 @@ public sealed class TvCatalogServiceTests
         // 2) S01E01 & S01E02 watched -> Next Up is S02E01
         userData.Setup(u => u.GetUserData(user, s1e1)).Returns(new UserItemData { Key = "1", Played = true });
         userData.Setup(u => u.GetUserData(user, s1e2)).Returns(new UserItemData { Key = "2", Played = true });
+        service.InvalidateCache(user.Id);
         var afterS1Card = service.GetCard(user, series.Id)!;
         Assert.Equal(s2e1.Id.ToString("N"), afterS1Card.NextEpisode!.Id);
 
@@ -776,6 +778,7 @@ public sealed class TvCatalogServiceTests
             PlaybackPositionTicks = TimeSpan.FromMinutes(12).Ticks,
             LastPlayedDate = DateTime.UtcNow,
         });
+        service.InvalidateCache(user.Id);
         var inProgressCard = service.GetCard(user, series.Id)!;
         Assert.Equal(s1e2.Id.ToString("N"), inProgressCard.NextEpisode!.Id);
         Assert.Equal(720, inProgressCard.NextEpisode.ResumeSeconds);
@@ -783,6 +786,7 @@ public sealed class TvCatalogServiceTests
         // 4) All episodes watched -> null
         userData.Setup(u => u.GetUserData(user, s1e2)).Returns(new UserItemData { Key = "2", Played = true });
         userData.Setup(u => u.GetUserData(user, s2e1)).Returns(new UserItemData { Key = "3", Played = true });
+        service.InvalidateCache(user.Id);
         var finishedCard = service.GetCard(user, series.Id)!;
         Assert.Null(finishedCard.NextEpisode);
     }

@@ -374,7 +374,7 @@ public sealed class TvCatalogExpandedTests
         Assert.Equal("Weekend Watch", plItem.Title);
         Assert.Equal(2, plItem.ItemCount);
         Assert.Equal("2", plItem.Subtitle);
-        Assert.Equal($"/Items/{playlist.Id:N}/Images/Primary?format=Webp&maxWidth=600", plItem.Art.Poster);
+        Assert.Equal($"/Items/{playlist.Id:N}/Images/Primary?format=Jpg&quality=82&maxWidth=480", plItem.Art.Poster);
     }
 
     [Fact]
@@ -673,7 +673,7 @@ public sealed class TvCatalogExpandedTests
         var adminOk = Assert.IsType<OkObjectResult>((await adminController.GetDiagnostics()).Result);
         var adminDiag = Assert.IsType<TvDiagnosticsResponse>(adminOk.Value);
         Assert.Equal(1, adminDiag.ApiVersion);
-        Assert.Equal("1.5.1", adminDiag.CompanionVersion);
+        Assert.Equal("1.5.2", adminDiag.CompanionVersion);
         Assert.Equal("srv-99999", adminDiag.ServerId);
         Assert.Equal("Admin", adminDiag.UserName);
         Assert.True(adminDiag.IsAdministrator);
@@ -1074,5 +1074,206 @@ public sealed class TvCatalogExpandedTests
         Assert.Equal(["Ип Ман", "The Matrix", "Властелин Колец (Гоблин)"], home.Shelves.Collections.Select(c => c.Title).ToArray());
         var colCatalog = service.GetCatalog(user, "collections", sort: "title")!;
         Assert.Equal(["The Matrix", "Властелин Колец (Гоблин)", "Ип Ман"], colCatalog.Items.Select(c => c.Title).ToArray());
+    }
+
+    [Fact]
+    public void ArtistsCatalogReturnsOnlyAlbumArtistsAndExcludesTrackOnlyGuests()
+    {
+        using var context = new CompanionTestContext();
+        var user = CreateUser();
+        var (service, _, _, _, _, eventHub, _) = CreateHarness(context, user);
+        using var _hub = eventHub;
+
+        var daftPunk = new MusicArtist { Id = Guid.NewGuid(), Name = "Daft Punk" };
+        var pinkFloyd = new MusicArtist { Id = Guid.NewGuid(), Name = "Pink Floyd" };
+        var guestVocalist = new MusicArtist { Id = Guid.NewGuid(), Name = "Pharrell Williams" };
+        var trackOnlyGuest = new MusicArtist { Id = Guid.NewGuid(), Name = "Clare Torry" };
+
+        var ram = new MusicAlbum
+        {
+            Id = Guid.NewGuid(),
+            Name = "Random Access Memories",
+            ParentId = daftPunk.Id,
+            AlbumArtists = ["Daft Punk"],
+            Artists = ["Daft Punk", "Pharrell Williams"],
+            ProductionYear = 2013,
+        };
+        var discovery = new MusicAlbum
+        {
+            Id = Guid.NewGuid(),
+            Name = "Discovery",
+            ParentId = daftPunk.Id,
+            AlbumArtists = ["Daft Punk"],
+            ProductionYear = 2001,
+        };
+        var dsotm = new MusicAlbum
+        {
+            Id = Guid.NewGuid(),
+            Name = "The Dark Side of the Moon",
+            ParentId = pinkFloyd.Id,
+            AlbumArtists = ["Pink Floyd"],
+            Artists = ["Pink Floyd", "Clare Torry"],
+            ProductionYear = 1973,
+        };
+
+        context.Manager.Setup(m => m.GetItemById(daftPunk.Id)).Returns(daftPunk);
+        context.Manager.Setup(m => m.GetItemById(guestVocalist.Id)).Returns(guestVocalist);
+        context.Manager.Setup(m => m.GetItemList(It.Is<InternalItemsQuery>(q => q.IncludeItemTypes.Contains(BaseItemKind.MusicArtist))))
+            .Returns([daftPunk, pinkFloyd, guestVocalist, trackOnlyGuest]);
+        context.Manager.Setup(m => m.GetItemList(It.Is<InternalItemsQuery>(q => q.IncludeItemTypes.Contains(BaseItemKind.MusicAlbum))))
+            .Returns([ram, discovery, dsotm]);
+
+        var artistsCatalog = service.GetCatalog(user, "artists", sort: "title")!;
+        Assert.Equal(2, artistsCatalog.Total);
+        Assert.Equal(["Daft Punk", "Pink Floyd"], artistsCatalog.Items.Select(a => a.Title).ToArray());
+        Assert.Equal([2, 1], artistsCatalog.Items.Select(a => a.ItemCount).ToArray());
+
+        // Guest vocalist listed only in album.Artists (not AlbumArtists) gets no albums as Album Artist
+        var guestCard = service.GetCard(user, guestVocalist.Id)!;
+        Assert.Empty(guestCard.Albums!);
+
+        var daftCard = service.GetCard(user, daftPunk.Id)!;
+        Assert.Equal(["Random Access Memories", "Discovery"], daftCard.Albums!.Select(a => a.Title).ToArray());
+    }
+
+    [Fact]
+    public void CacheServesHomeCatalogCardAndSearchFromMemoryAndInvalidatesOnEvents()
+    {
+        using var context = new CompanionTestContext();
+        var user = CreateUser();
+        var (service, _, userData, _, _, eventHub, _) = CreateHarness(context, user);
+        using var _hub = eventHub;
+
+        var movie = new Movie
+        {
+            Id = Guid.NewGuid(),
+            Name = "Матрица",
+            OriginalTitle = "The Matrix",
+            ProductionYear = 1999,
+            DateCreated = new DateTime(2025, 1, 1),
+        };
+        var person = new Person { Id = Guid.NewGuid(), Name = "Киану Ривз" };
+
+        var movieQueryCount = 0;
+        var personSearchTerms = new List<string?>();
+        var mediaSearchTerms = new List<string?>();
+        var cardLookupCount = 0;
+
+        context.Manager.Setup(m => m.GetItemById(movie.Id))
+            .Returns(() =>
+            {
+                cardLookupCount++;
+                return movie;
+            });
+
+        context.Manager.Setup(m => m.GetItemList(It.IsAny<InternalItemsQuery>()))
+            .Returns((InternalItemsQuery q) =>
+            {
+                if (q.IncludeItemTypes.Contains(BaseItemKind.Person))
+                {
+                    personSearchTerms.Add(q.SearchTerm);
+                    Assert.True(q.Limit is > 0);
+                    return [person];
+                }
+
+                if (!string.IsNullOrEmpty(q.SearchTerm))
+                {
+                    mediaSearchTerms.Add(q.SearchTerm);
+                    Assert.True(q.Limit is > 0);
+                    return [movie];
+                }
+
+                if (q.IncludeItemTypes.Length == 1 && q.IncludeItemTypes[0] == BaseItemKind.Movie)
+                {
+                    movieQueryCount++;
+                    return [movie];
+                }
+
+                return [];
+            });
+
+        // First GetHome + GetCurrentRevision (which calls GetHome(user, 20)) -> only ONE movie query!
+        var home1 = service.GetHome(user, limit: 20);
+        var rev = service.GetCurrentRevision(user);
+        Assert.Equal(home1.Revision, rev);
+        Assert.Equal(1, movieQueryCount);
+
+        // Catalog hits cache on second call
+        _ = service.GetCatalog(user, "movies", sort: "year_asc");
+        Assert.Equal(2, movieQueryCount);
+        _ = service.GetCatalog(user, "movies", sort: "year_asc");
+        Assert.Equal(2, movieQueryCount);
+
+        // Card hits cache on second call
+        _ = service.GetCard(user, movie.Id);
+        Assert.Equal(1, cardLookupCount);
+        _ = service.GetCard(user, movie.Id);
+        Assert.Equal(1, cardLookupCount);
+
+        // Search uses SearchTerm + Limit and hits cache on second call
+        var s1 = service.Search(user, "matrix", limit: 20);
+        Assert.Single(s1.Movies);
+        Assert.Single(mediaSearchTerms);
+        Assert.Equal("matrix", mediaSearchTerms[0]);
+        Assert.Single(personSearchTerms);
+        Assert.Equal("matrix", personSearchTerms[0]);
+
+        var s2 = service.Search(user, "matrix", limit: 20);
+        Assert.Single(s2.Movies);
+        Assert.Single(mediaSearchTerms);
+        Assert.Single(personSearchTerms);
+
+        // Library event invalidates cache
+        context.Manager.Raise(m => m.ItemUpdated += null, context.Manager.Object, new ItemChangeEventArgs { Item = movie });
+        _ = service.GetCatalog(user, "movies", sort: "year_asc");
+        Assert.Equal(3, movieQueryCount);
+
+        // UserDataSaved event invalidates per-user cache
+        userData.Raise(u => u.UserDataSaved += null, userData.Object, new UserDataSaveEventArgs { UserId = user.Id });
+        _ = service.GetCard(user, movie.Id);
+        Assert.Equal(2, cardLookupCount);
+    }
+
+    [Fact]
+    public void SummaryItemsIncludeTruncatedPlotAndTopThreeGenresWhileCardKeepsFullOverview()
+    {
+        using var context = new CompanionTestContext();
+        var user = CreateUser();
+        var (service, _, _, _, _, eventHub, _) = CreateHarness(context, user);
+        using var _hub = eventHub;
+
+        var longOverview = string.Join(' ', Enumerable.Repeat("Аситака отправляется в опасное путешествие на запад.", 10));
+        Assert.True(longOverview.Length > 350);
+
+        var movie = new Movie
+        {
+            Id = Guid.NewGuid(),
+            Name = "Принцесса Мононоке",
+            ProductionYear = 1997,
+            Overview = longOverview,
+            Genres = ["Приключения", "Фэнтези", "Мультфильм", "Боевик", "Драма"],
+            DateCreated = new DateTime(2025, 1, 1),
+        };
+
+        context.Manager.Setup(m => m.GetItemById(movie.Id)).Returns(movie);
+        context.Manager.Setup(m => m.GetItemList(It.Is<InternalItemsQuery>(q => q.IncludeItemTypes.Contains(BaseItemKind.Movie))))
+            .Returns([movie]);
+
+        var home = service.GetHome(user, limit: 20);
+        var summary = Assert.Single(home.Shelves.LatestMovies);
+        Assert.NotNull(summary.Plot);
+        Assert.EndsWith("…", summary.Plot);
+        Assert.True(summary.Plot!.Length <= 301);
+        Assert.Equal(["Приключения", "Фэнтези", "Мультфильм"], summary.Genres);
+
+        var catalog = service.GetCatalog(user, "movies", sort: "year_asc")!;
+        var catItem = Assert.Single(catalog.Items);
+        Assert.Equal(summary.Plot, catItem.Plot);
+        Assert.Equal(["Приключения", "Фэнтези", "Мультфильм"], catItem.Genres);
+
+        // Card keeps FULL untruncated overview and ALL genres
+        var card = service.GetCard(user, movie.Id)!;
+        Assert.Equal(longOverview, card.Plot);
+        Assert.Equal(["Приключения", "Фэнтези", "Мультфильм", "Боевик", "Драма"], card.Genres);
     }
 }

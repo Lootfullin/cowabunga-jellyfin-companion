@@ -468,6 +468,14 @@ public class TvSummaryItem
     [JsonPropertyName("disc_number")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? DiscNumber { get; set; }
+
+    [JsonPropertyName("plot")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Plot { get; set; }
+
+    [JsonPropertyName("genres")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? Genres { get; set; }
 }
 
 public sealed class TvTrackItem
@@ -544,14 +552,8 @@ public sealed class TvSeasonSummary
 
 public sealed class TvCardResponse : TvSummaryItem
 {
-    [JsonPropertyName("plot")]
-    public string? Plot { get; set; }
-
     [JsonPropertyName("tagline")]
     public string? Tagline { get; set; }
-
-    [JsonPropertyName("genres")]
-    public IReadOnlyList<string> Genres { get; set; } = [];
 
     [JsonPropertyName("ratings")]
     public Dictionary<string, double> Ratings { get; set; } = new(StringComparer.Ordinal);
