@@ -84,6 +84,16 @@ public sealed class PluginConfiguration : BasePluginConfiguration
     public string TvQbitPassword { get; set; } = string.Empty;
     public string TvQbitDownloadPath { get; set; } = string.Empty;
     public string TvQbitClientPath { get; set; } = string.Empty;
+    public string TvQbitSaveMode { get; set; } = "folders";
+    public string TvQbitMoviePath { get; set; } = string.Empty;
+    public string TvQbitAnimationPath { get; set; } = string.Empty;
+    public string TvQbitSeriesPath { get; set; } = string.Empty;
+    public string TvQbitMovieTemplate { get; set; } = string.Empty;
+    public string TvQbitSeriesTemplate { get; set; } = string.Empty;
+    public string TvQbitMovieCategory { get; set; } = string.Empty;
+    public string TvQbitAnimationCategory { get; set; } = string.Empty;
+    public string TvQbitSeriesCategory { get; set; } = string.Empty;
+    public bool TvQbitAskFolder { get; set; }
 }
 public sealed class TvPathMapping
 {

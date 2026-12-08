@@ -14,7 +14,7 @@ public sealed class CompanionController(LibraryPolicy policy, LegacyMigration mi
     {
         Name = "Cowabunga Jellyfin Companion",
         Version = typeof(CompanionController).Assembly.GetName().Version?.ToString(),
-        Libraries = policy.GetLibraries().Select(folder => new { Id = folder.ItemId, folder.Name, Type = folder.CollectionType?.ToString() }),
+        Libraries = policy.GetLibraries().Select(folder => new { Id = folder.ItemId, folder.Name, Type = folder.CollectionType?.ToString(), Locations = folder.Locations ?? [] }),
         ActiveLegacyPlugins = migration.ActiveLegacyPlugins(),
         LegacyConfigurations = migration.AvailableConfigurations(),
         PendingImages = images.PendingCount

@@ -134,15 +134,46 @@ public sealed partial class TvCatalogService
         }
 
         var downloadPath = (config.TvQbitDownloadPath ?? string.Empty).Trim();
+        var moviePath = (config.TvQbitMoviePath ?? string.Empty).Trim();
+        var animationPath = (config.TvQbitAnimationPath ?? string.Empty).Trim();
+        var seriesPath = (config.TvQbitSeriesPath ?? string.Empty).Trim();
         var clientPath = (config.TvQbitClientPath ?? string.Empty).Trim();
-        if (clientPath.Length == 0 && downloadPath.Length > 0)
+        var mapProbe = downloadPath.Length > 0 ? downloadPath : moviePath;
+        if (clientPath.Length == 0 && mapProbe.Length > 0)
         {
-            var (mapped, _) = MapDirectPath(downloadPath, config.TvPathMappings);
+            var (mapped, _) = MapDirectPath(mapProbe, config.TvPathMappings);
             if (!string.IsNullOrWhiteSpace(mapped))
             {
                 clientPath = mapped;
             }
         }
+
+        var rawMode = (config.TvQbitSaveMode ?? "folders").Trim().ToLowerInvariant();
+        var saveMode = rawMode is "folders" or "categories" or "default" ? rawMode : "folders";
+
+        var mappings = (config.TvPathMappings ?? [])
+            .Where(m => !string.IsNullOrWhiteSpace(m.ServerPrefix) && !string.IsNullOrWhiteSpace(m.ClientPrefix))
+            .Select(m => new TvQbitPathMappingItem
+            {
+                ServerPrefix = m.ServerPrefix.Trim(),
+                ClientPrefix = m.ClientPrefix.Trim(),
+            })
+            .ToArray();
+
+        var libFolders = (_libraryManager.GetVirtualFolders() ?? [])
+            .Where(f =>
+            {
+                var ct = f.CollectionType?.ToString()?.ToLowerInvariant();
+                return ct is "movies" or "tvshows" or "mixed" or null;
+            })
+            .Select(f => new TvQbitLibraryFolderItem
+            {
+                Name = f.Name ?? string.Empty,
+                CollectionType = f.CollectionType?.ToString()?.ToLowerInvariant(),
+                Paths = (f.Locations ?? []).Where(p => !string.IsNullOrWhiteSpace(p)).Select(p => p.Trim()).ToArray(),
+            })
+            .Where(f => f.Paths.Count > 0)
+            .ToArray();
 
         return new TvQbitConfigResponse
         {
@@ -154,6 +185,18 @@ public sealed partial class TvCatalogService
             Password = NormalizeOptionalText(config.TvQbitPassword),
             DownloadPath = NormalizeOptionalText(downloadPath),
             ClientPath = NormalizeOptionalText(clientPath),
+            SaveMode = saveMode,
+            MoviePath = NormalizeOptionalText(moviePath),
+            AnimationPath = NormalizeOptionalText(animationPath),
+            SeriesPath = NormalizeOptionalText(seriesPath),
+            MovieTemplate = config.TvQbitMovieTemplate?.Trim() ?? string.Empty,
+            SeriesTemplate = config.TvQbitSeriesTemplate?.Trim() ?? string.Empty,
+            MovieCategory = NormalizeOptionalText(config.TvQbitMovieCategory),
+            AnimationCategory = NormalizeOptionalText(config.TvQbitAnimationCategory),
+            SeriesCategory = NormalizeOptionalText(config.TvQbitSeriesCategory),
+            AskFolder = config.TvQbitAskFolder,
+            PathMappings = mappings,
+            LibraryFolders = libFolders,
         };
     }
 

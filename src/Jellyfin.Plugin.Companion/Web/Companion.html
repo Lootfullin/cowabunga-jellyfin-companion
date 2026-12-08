@@ -16,6 +16,11 @@
       #CowabungaCompanionPage #CompanionLibraries input {accent-color:#8754da;width:20px;height:20px}
       #CowabungaCompanionPage #TvPathMappings {width:100%;max-width:720px;box-sizing:border-box;font-family:monospace;padding:10px 12px;border-radius:8px;background:rgba(255,255,255,.06);color:inherit;border:1px solid rgba(255,255,255,.22);line-height:1.5;resize:vertical}
       #CowabungaCompanionPage #TvPathMappings:focus-visible {outline:2px solid #c3df38;outline-offset:2px}
+      #CowabungaCompanionPage .qbitChips {display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+      #CowabungaCompanionPage .qbitChip {padding:4px 10px;border-radius:999px;border:1px solid rgba(156,191,33,.45);background:rgba(156,191,33,.12);color:inherit;font-family:monospace;font-size:.85rem;cursor:pointer}
+      #CowabungaCompanionPage .qbitChip:hover {background:rgba(156,191,33,.24)}
+      #CowabungaCompanionPage .qbitPreview {margin-top:6px;padding:8px 12px;border-radius:8px;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.12);font-family:monospace;font-size:.86rem;color:#c3df38;word-break:break-all}
+      #CowabungaCompanionPage .qbitBlock[hidden] {display:none}
       @media(max-width:600px) {#CowabungaCompanionPage .companionBrand {align-items:flex-start;flex-direction:column;gap:18px;padding:20px} #CowabungaCompanionPage .companionBrand img {width:104px;height:104px}}
     </style>
     <header class="companionBrand">
@@ -63,8 +68,77 @@
       <div class="inputContainer"><label class="inputLabel" for="TvQbitApiKey">API-ключ (qBittorrent 5.2+, необязательно)</label><input is="emby-input" type="password" id="TvQbitApiKey" autocomplete="off"></div>
       <div class="inputContainer"><label class="inputLabel" for="TvQbitUsername">Логин (если без API-ключа)</label><input is="emby-input" type="text" id="TvQbitUsername" autocomplete="off"></div>
       <div class="inputContainer"><label class="inputLabel" for="TvQbitPassword">Пароль (если без API-ключа)</label><input is="emby-input" type="password" id="TvQbitPassword" autocomplete="off"></div>
-      <div class="inputContainer"><label class="inputLabel" for="TvQbitDownloadPath">Папка загрузок на сервере qBittorrent</label><input is="emby-input" type="text" id="TvQbitDownloadPath" placeholder="/downloads/movies"></div>
-      <div class="inputContainer"><label class="inputLabel" for="TvQbitClientPath">Этот же путь на ТВ-приставке (необязательно — подберётся из сопоставления путей)</label><input is="emby-input" type="text" id="TvQbitClientPath" placeholder="smb://nas/Media/Downloads"></div>
+      <div class="selectContainer">
+        <label class="selectLabel" for="TvQbitSaveMode">Куда сохранять загрузки</label>
+        <select is="emby-select" id="TvQbitSaveMode">
+          <option value="folders">По папкам медиатеки (с шаблоном иерархии)</option>
+          <option value="categories">Через категории qBittorrent</option>
+          <option value="default">Одна общая папка / по умолчанию qBittorrent</option>
+        </select>
+      </div>
+      <div id="TvQbitFoldersBlock" class="qbitBlock">
+        <div class="inputContainer">
+          <label class="inputLabel" for="TvQbitMoviePath">Папка для фильмов</label>
+          <input is="emby-input" type="text" id="TvQbitMoviePath" placeholder="P:\Movies">
+          <div id="TvQbitMovieChips" class="qbitChips"></div>
+        </div>
+        <div class="inputContainer">
+          <label class="inputLabel" for="TvQbitAnimationPath">Папка для мультфильмов и анимации (необязательно)</label>
+          <input is="emby-input" type="text" id="TvQbitAnimationPath" placeholder="P:\Animation">
+          <div id="TvQbitAnimationChips" class="qbitChips"></div>
+          <div class="fieldDescription">Если задана, фильмы с жанром «Мультфильм» / «Анимация» будут автоматически сохраняться сюда.</div>
+        </div>
+        <div class="selectContainer">
+          <label class="selectLabel" for="TvQbitMovieTemplatePreset">Иерархия папок для фильмов</label>
+          <select is="emby-select" id="TvQbitMovieTemplatePreset">
+            <option value="">В корень папки: Папка/&lt;файл из торрента&gt;</option>
+            <option value="{original_title} ({year})">Стандарт Jellyfin: Папка/Interstellar (2014)/...</option>
+            <option value="({year}) {original_title}">По году: Папка/(2014) Interstellar/...</option>
+            <option value="{title} ({year})">По русскому названию: Папка/Интерстеллар (2014)/...</option>
+            <option value="__custom__">Свой шаблон…</option>
+          </select>
+        </div>
+        <div class="inputContainer" id="TvQbitMovieTemplateCustomWrap" hidden>
+          <label class="inputLabel" for="TvQbitMovieTemplate">Свой шаблон для фильмов (теги: {year}, {original_title}, {title}, {tmdb_id})</label>
+          <input is="emby-input" type="text" id="TvQbitMovieTemplate" placeholder="({year}) {original_title}">
+        </div>
+        <div id="TvQbitMoviePreview" class="qbitPreview"></div>
+        <div class="inputContainer" style="margin-top:1.2em">
+          <label class="inputLabel" for="TvQbitSeriesPath">Папка для сериалов</label>
+          <input is="emby-input" type="text" id="TvQbitSeriesPath" placeholder="P:\Shows">
+          <div id="TvQbitSeriesChips" class="qbitChips"></div>
+        </div>
+        <div class="selectContainer">
+          <label class="selectLabel" for="TvQbitSeriesTemplatePreset">Иерархия папок для сериалов</label>
+          <select is="emby-select" id="TvQbitSeriesTemplatePreset">
+            <option value="">В корень папки: Папка/&lt;папка из торрента&gt;</option>
+            <option value="{original_title} ({year})">Стандарт Jellyfin: Папка/VisionQuest (2026)/...</option>
+            <option value="({year}) {original_title}">По году: Папка/(2026) VisionQuest/...</option>
+            <option value="{title} ({year})">По русскому названию: Папка/Квест Вижна (2026)/...</option>
+            <option value="__custom__">Свой шаблон…</option>
+          </select>
+        </div>
+        <div class="inputContainer" id="TvQbitSeriesTemplateCustomWrap" hidden>
+          <label class="inputLabel" for="TvQbitSeriesTemplate">Свой шаблон для сериалов (теги: {year}, {original_title}, {title}, {tmdb_id})</label>
+          <input is="emby-input" type="text" id="TvQbitSeriesTemplate" placeholder="({year}) {original_title}">
+        </div>
+        <div id="TvQbitSeriesPreview" class="qbitPreview"></div>
+      </div>
+      <div id="TvQbitCategoriesBlock" class="qbitBlock" hidden>
+        <div class="inputContainer"><label class="inputLabel" for="TvQbitMovieCategory">Категория qBittorrent для фильмов</label><input is="emby-input" type="text" id="TvQbitMovieCategory" placeholder="movies"></div>
+        <div class="inputContainer"><label class="inputLabel" for="TvQbitAnimationCategory">Категория для мультфильмов (необязательно)</label><input is="emby-input" type="text" id="TvQbitAnimationCategory" placeholder="animation"></div>
+        <div class="inputContainer"><label class="inputLabel" for="TvQbitSeriesCategory">Категория qBittorrent для сериалов</label><input is="emby-input" type="text" id="TvQbitSeriesCategory" placeholder="shows"></div>
+        <div class="fieldDescription">При добавлении торрента будет включено автоматическое управление торрентами qBittorrent по выбранной категории.</div>
+      </div>
+      <div id="TvQbitDefaultBlock" class="qbitBlock" hidden>
+        <div class="inputContainer"><label class="inputLabel" for="TvQbitDownloadPath">Общая папка загрузок на сервере (пусто = папка по умолчанию в qBittorrent)</label><input is="emby-input" type="text" id="TvQbitDownloadPath" placeholder="/downloads"></div>
+      </div>
+      <div class="checkboxContainer" style="margin-top:1em"><label><input is="emby-checkbox" type="checkbox" id="TvQbitAskFolder"><span>Спрашивать папку или категорию на ТВ перед началом скачивания</span></label></div>
+      <p class="fieldDescription">Сетевой путь для прямого воспроизведения закачек на приставке берётся автоматически из таблицы «Сопоставление путей» выше (например, <code>P:\ =&gt; smb://192.168.1.127/Media</code>).</p>
+      <details style="margin:0.8em 0 1.2em">
+        <summary style="cursor:pointer;opacity:.8">Дополнительно: явный путь на приставке (если не используется таблица выше)</summary>
+        <div class="inputContainer" style="margin-top:.8em"><label class="inputLabel" for="TvQbitClientPath">Явный путь на ТВ-приставке (необязательно)</label><input is="emby-input" type="text" id="TvQbitClientPath" placeholder="smb://nas/Media/Downloads"></div>
+      </details>
       <button is="emby-button" type="submit" class="raised button-submit block"><span>Сохранить настройки</span></button>
     </form>
     <h2>Переход с трёх плагинов</h2>
@@ -122,6 +196,79 @@
       }
       return result;
     }
+    const qbitTextFields = ['TvQbitUrl','TvQbitApiKey','TvQbitUsername','TvQbitPassword','TvQbitDownloadPath','TvQbitClientPath','TvQbitMoviePath','TvQbitAnimationPath','TvQbitSeriesPath','TvQbitMovieCategory','TvQbitAnimationCategory','TvQbitSeriesCategory'];
+    const templatePresets = ['', '{original_title} ({year})', '({year}) {original_title}', '{title} ({year})'];
+    function syncQbitModeUi() {
+      const mode = page.querySelector('#TvQbitSaveMode').value || 'folders';
+      page.querySelector('#TvQbitFoldersBlock').hidden = mode !== 'folders';
+      page.querySelector('#TvQbitCategoriesBlock').hidden = mode !== 'categories';
+      page.querySelector('#TvQbitDefaultBlock').hidden = mode !== 'default';
+    }
+    function renderTemplateSample(basePath, tpl, sample, leaf) {
+      const root = (basePath || '').trim() || (sample.isSeries ? 'P:\\Shows' : 'P:\\Movies');
+      const sep = root.indexOf('\\') >= 0 || /^[a-zA-Z]:/.test(root) ? '\\' : '/';
+      const cleanRoot = root.replace(/[\\/]+$/, '');
+      const rendered = (tpl || '').trim()
+        .replace(/\{year\}/g, sample.year)
+        .replace(/\{original_title\}/g, sample.original)
+        .replace(/\{title\}/g, sample.title)
+        .replace(/\{tmdb_id\}/g, sample.tmdb)
+        .replace(/[<>:"|?*]/g, '')
+        .replace(/[\\/]+/g, sep)
+        .replace(/^[\\/]+|[\\/]+$/g, '');
+      return 'Пример: ' + cleanRoot + sep + (rendered ? rendered + sep : '') + leaf;
+    }
+    function syncTemplateControl(prefix, sample, leaf) {
+      const sel = page.querySelector('#' + prefix + 'Preset');
+      const wrap = page.querySelector('#' + prefix + 'CustomWrap');
+      const input = page.querySelector('#' + prefix);
+      const isCustom = sel.value === '__custom__';
+      wrap.hidden = !isCustom;
+      if (!isCustom) input.value = sel.value;
+      const baseId = sample.isSeries ? '#TvQbitSeriesPath' : '#TvQbitMoviePath';
+      const previewId = sample.isSeries ? '#TvQbitSeriesPreview' : '#TvQbitMoviePreview';
+      page.querySelector(previewId).textContent = renderTemplateSample(page.querySelector(baseId).value, input.value, sample, leaf);
+    }
+    function loadTemplateControl(prefix, storedValue, sample, leaf) {
+      const val = (storedValue || '').trim();
+      const sel = page.querySelector('#' + prefix + 'Preset');
+      const input = page.querySelector('#' + prefix);
+      if (templatePresets.includes(val)) {
+        sel.value = val;
+      } else {
+        sel.value = '__custom__';
+      }
+      input.value = val;
+      syncTemplateControl(prefix, sample, leaf);
+    }
+    function renderFolderChips(hostId, inputId, paths) {
+      const host = page.querySelector(hostId);
+      host.replaceChildren();
+      const unique = Array.from(new Set((paths || []).filter(Boolean)));
+      unique.forEach(function (loc) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'qbitChip';
+        btn.textContent = loc;
+        btn.addEventListener('click', function () {
+          page.querySelector(inputId).value = loc;
+          updatePreviews();
+        });
+        host.appendChild(btn);
+      });
+    }
+    const movieSample = { year: '2014', original: 'Interstellar', title: 'Интерстеллар', tmdb: '157336', isSeries: false };
+    const seriesSample = { year: '2026', original: 'VisionQuest', title: 'Квест Вижна', tmdb: '245927', isSeries: true };
+    function updatePreviews() {
+      syncTemplateControl('TvQbitMovieTemplate', movieSample, 'Interstellar (2014) [UHD MEL].mkv');
+      syncTemplateControl('TvQbitSeriesTemplate', seriesSample, 'VisionQuest (2026)\\Season 1\\S01E01.mkv');
+    }
+    page.querySelector('#TvQbitSaveMode').addEventListener('change', syncQbitModeUi);
+    page.querySelector('#TvQbitMovieTemplatePreset').addEventListener('change', updatePreviews);
+    page.querySelector('#TvQbitSeriesTemplatePreset').addEventListener('change', updatePreviews);
+    ['#TvQbitMoviePath','#TvQbitMovieTemplate','#TvQbitSeriesPath','#TvQbitSeriesTemplate'].forEach(function (sel) {
+      page.querySelector(sel).addEventListener('input', updatePreviews);
+    });
     async function load() {
       error('');
       try {
@@ -135,10 +282,26 @@
         fields.forEach(function (field) { page.querySelector('#'+field).checked = config[field] === true; });
         page.querySelector('#EnableTvApi').checked = config.EnableTvApi !== false;
         page.querySelector('#TvPathMappings').value = formatMappings(config.TvPathMappings);
-        ['TvQbitUrl','TvQbitApiKey','TvQbitUsername','TvQbitPassword','TvQbitDownloadPath','TvQbitClientPath'].forEach(function (key) {
+        qbitTextFields.forEach(function (key) {
           page.querySelector('#' + key).value = config[key] || '';
         });
-        renderLibraries(status.Libraries || [], config);
+        page.querySelector('#TvQbitSaveMode').value = config.TvQbitSaveMode || 'folders';
+        page.querySelector('#TvQbitAskFolder').checked = config.TvQbitAskFolder === true;
+        syncQbitModeUi();
+        const libs = status.Libraries || [];
+        const movieLocs = [], seriesLocs = [];
+        libs.forEach(function (lib) {
+          const locs = lib.Locations || [];
+          const t = (lib.Type || '').toLowerCase();
+          if (t === 'movies' || t === 'mixed') movieLocs.push.apply(movieLocs, locs);
+          if (t === 'tvshows' || t === 'mixed') seriesLocs.push.apply(seriesLocs, locs);
+        });
+        renderFolderChips('#TvQbitMovieChips', '#TvQbitMoviePath', movieLocs);
+        renderFolderChips('#TvQbitAnimationChips', '#TvQbitAnimationPath', movieLocs);
+        renderFolderChips('#TvQbitSeriesChips', '#TvQbitSeriesPath', seriesLocs);
+        loadTemplateControl('TvQbitMovieTemplate', config.TvQbitMovieTemplate, movieSample, 'Interstellar (2014) [UHD MEL].mkv');
+        loadTemplateControl('TvQbitSeriesTemplate', config.TvQbitSeriesTemplate, seriesSample, 'VisionQuest (2026)\\Season 1\\S01E01.mkv');
+        renderLibraries(libs, config);
         page.querySelector('#CompanionStatus').textContent = 'Версия ' + status.Version + '. Изображений в очереди: ' + status.PendingImages + '.';
         page.querySelector('#ImportLegacy').disabled = !(status.LegacyConfigurations || []).length;
         if ((status.ActiveLegacyPlugins || []).length) error('Загружены прежние плагины: ' + status.ActiveLegacyPlugins.join(', ') + '. Соответствующие модули Companion приостановлены до их удаления и перезапуска Jellyfin.');
@@ -154,9 +317,13 @@
         fields.forEach(function (field) { config[field] = page.querySelector('#'+field).checked; });
         config.EnableTvApi = page.querySelector('#EnableTvApi').checked;
         config.TvPathMappings = tvPathMappings;
-        ['TvQbitUrl','TvQbitApiKey','TvQbitUsername','TvQbitPassword','TvQbitDownloadPath','TvQbitClientPath'].forEach(function (key) {
+        qbitTextFields.forEach(function (key) {
           config[key] = (page.querySelector('#' + key).value || '').trim();
         });
+        config.TvQbitSaveMode = page.querySelector('#TvQbitSaveMode').value || 'folders';
+        config.TvQbitMovieTemplate = (page.querySelector('#TvQbitMovieTemplate').value || '').trim();
+        config.TvQbitSeriesTemplate = (page.querySelector('#TvQbitSeriesTemplate').value || '').trim();
+        config.TvQbitAskFolder = page.querySelector('#TvQbitAskFolder').checked;
         const ids = new Set(rows.map(function (row) { return row.LibraryId.replace(/-/g,'').toLowerCase(); }));
         config.Libraries = (config.Libraries || []).filter(function (rule) { return !ids.has(rule.LibraryId.replace(/-/g,'').toLowerCase()); }).concat(rows.map(function (row) {
           return {LibraryId:row.LibraryId,Resolver:row.controls.Resolver.checked,Metadata:row.controls.Metadata.checked,Artwork:row.controls.Artwork.checked};

@@ -91,6 +91,74 @@ public sealed class TvQbitConfigResponse
     [JsonPropertyName("client_path")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ClientPath { get; set; }
+
+    [JsonPropertyName("save_mode")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SaveMode { get; set; }
+
+    [JsonPropertyName("movie_path")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? MoviePath { get; set; }
+
+    [JsonPropertyName("animation_path")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? AnimationPath { get; set; }
+
+    [JsonPropertyName("series_path")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SeriesPath { get; set; }
+
+    [JsonPropertyName("movie_template")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? MovieTemplate { get; set; }
+
+    [JsonPropertyName("series_template")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SeriesTemplate { get; set; }
+
+    [JsonPropertyName("movie_category")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? MovieCategory { get; set; }
+
+    [JsonPropertyName("animation_category")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? AnimationCategory { get; set; }
+
+    [JsonPropertyName("series_category")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SeriesCategory { get; set; }
+
+    [JsonPropertyName("ask_folder")]
+    public bool AskFolder { get; set; }
+
+    [JsonPropertyName("path_mappings")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<TvQbitPathMappingItem>? PathMappings { get; set; }
+
+    [JsonPropertyName("library_folders")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<TvQbitLibraryFolderItem>? LibraryFolders { get; set; }
+}
+
+public sealed class TvQbitPathMappingItem
+{
+    [JsonPropertyName("server_prefix")]
+    public string ServerPrefix { get; init; } = string.Empty;
+
+    [JsonPropertyName("client_prefix")]
+    public string ClientPrefix { get; init; } = string.Empty;
+}
+
+public sealed class TvQbitLibraryFolderItem
+{
+    [JsonPropertyName("name")]
+    public string Name { get; init; } = string.Empty;
+
+    [JsonPropertyName("collection_type")]
+    public string? CollectionType { get; init; }
+
+    [JsonPropertyName("paths")]
+    public IReadOnlyList<string> Paths { get; init; } = [];
 }
 
 public sealed class TvProfileItem

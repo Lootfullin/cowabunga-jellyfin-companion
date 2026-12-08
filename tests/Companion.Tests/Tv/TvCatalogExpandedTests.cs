@@ -673,7 +673,7 @@ public sealed class TvCatalogExpandedTests
         var adminOk = Assert.IsType<OkObjectResult>((await adminController.GetDiagnostics()).Result);
         var adminDiag = Assert.IsType<TvDiagnosticsResponse>(adminOk.Value);
         Assert.Equal(1, adminDiag.ApiVersion);
-        Assert.Equal("1.3.0", adminDiag.CompanionVersion);
+        Assert.Equal("1.4.0", adminDiag.CompanionVersion);
         Assert.Equal("srv-99999", adminDiag.ServerId);
         Assert.Equal("Admin", adminDiag.UserName);
         Assert.True(adminDiag.IsAdministrator);
@@ -926,6 +926,13 @@ public sealed class TvCatalogExpandedTests
         context.Config.TvQbitApiKey = "secret-key";
         context.Config.TvQbitDownloadPath = "/media/downloads/movies";
         context.Config.TvQbitClientPath = string.Empty;
+        context.Config.TvQbitSaveMode = "folders";
+        context.Config.TvQbitMoviePath = "/media/movies";
+        context.Config.TvQbitAnimationPath = "/media/animation";
+        context.Config.TvQbitSeriesPath = "/media/shows";
+        context.Config.TvQbitMovieTemplate = "({year}) {original_title}";
+        context.Config.TvQbitSeriesTemplate = "({year}) {original_title}";
+        context.Config.TvQbitAskFolder = true;
         context.Config.TvPathMappings =
         [
             new TvPathMapping { ServerPrefix = "/media", ClientPrefix = "smb://nas/Media" },
@@ -944,6 +951,16 @@ public sealed class TvCatalogExpandedTests
         Assert.Equal("secret-key", cfgAdmin.ApiKey);
         Assert.Equal("/media/downloads/movies", cfgAdmin.DownloadPath);
         Assert.Equal("smb://nas/Media/downloads/movies", cfgAdmin.ClientPath);
+        Assert.Equal("folders", cfgAdmin.SaveMode);
+        Assert.Equal("/media/movies", cfgAdmin.MoviePath);
+        Assert.Equal("/media/animation", cfgAdmin.AnimationPath);
+        Assert.Equal("/media/shows", cfgAdmin.SeriesPath);
+        Assert.Equal("({year}) {original_title}", cfgAdmin.MovieTemplate);
+        Assert.Equal("({year}) {original_title}", cfgAdmin.SeriesTemplate);
+        Assert.True(cfgAdmin.AskFolder);
+        Assert.NotNull(cfgAdmin.PathMappings);
+        Assert.Single(cfgAdmin.PathMappings!);
+        Assert.Equal("/media", cfgAdmin.PathMappings![0].ServerPrefix);
 
         var statusKid = service.GetStatus(kid);
         Assert.False(statusKid.QbitConfigured);
@@ -951,5 +968,6 @@ public sealed class TvCatalogExpandedTests
         Assert.False(cfgKid.Configured);
         Assert.Null(cfgKid.Url);
         Assert.Null(cfgKid.ApiKey);
+        Assert.Null(cfgKid.PathMappings);
     }
 }
