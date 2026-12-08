@@ -78,6 +78,12 @@ public sealed class PluginConfiguration : BasePluginConfiguration
     public int ArtworkRefreshSchemaVersion { get; set; }
     public bool EnableTvApi { get; set; } = true;
     public List<TvPathMapping> TvPathMappings { get; set; } = [];
+    public string TvQbitUrl { get; set; } = string.Empty;
+    public string TvQbitApiKey { get; set; } = string.Empty;
+    public string TvQbitUsername { get; set; } = string.Empty;
+    public string TvQbitPassword { get; set; } = string.Empty;
+    public string TvQbitDownloadPath { get; set; } = string.Empty;
+    public string TvQbitClientPath { get; set; } = string.Empty;
 }
 public sealed class TvPathMapping
 {

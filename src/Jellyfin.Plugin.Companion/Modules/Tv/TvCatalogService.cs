@@ -115,6 +115,45 @@ public sealed partial class TvCatalogService
             MaxParentalRatingLabel = FormatParentalRatingLabel(user.MaxParentalRatingScore),
             IsKidsProfile = HasParentalRestrictions(user),
             BlockUnratedItems = blockUnrated.Length > 0 ? blockUnrated : null,
+            QbitConfigured = !HasParentalRestrictions(user) && !string.IsNullOrWhiteSpace(config.TvQbitUrl),
+        };
+    }
+
+    public TvQbitConfigResponse GetQbitConfig(User user)
+    {
+        if (HasParentalRestrictions(user))
+        {
+            return new TvQbitConfigResponse { ApiVersion = 1, Configured = false };
+        }
+
+        var config = CompanionPlugin.GetConfiguration();
+        var url = (config.TvQbitUrl ?? string.Empty).Trim();
+        if (url.Length == 0)
+        {
+            return new TvQbitConfigResponse { ApiVersion = 1, Configured = false };
+        }
+
+        var downloadPath = (config.TvQbitDownloadPath ?? string.Empty).Trim();
+        var clientPath = (config.TvQbitClientPath ?? string.Empty).Trim();
+        if (clientPath.Length == 0 && downloadPath.Length > 0)
+        {
+            var (mapped, _) = MapDirectPath(downloadPath, config.TvPathMappings);
+            if (!string.IsNullOrWhiteSpace(mapped))
+            {
+                clientPath = mapped;
+            }
+        }
+
+        return new TvQbitConfigResponse
+        {
+            ApiVersion = 1,
+            Configured = true,
+            Url = url,
+            ApiKey = NormalizeOptionalText(config.TvQbitApiKey),
+            Username = NormalizeOptionalText(config.TvQbitUsername),
+            Password = NormalizeOptionalText(config.TvQbitPassword),
+            DownloadPath = NormalizeOptionalText(downloadPath),
+            ClientPath = NormalizeOptionalText(clientPath),
         };
     }
 

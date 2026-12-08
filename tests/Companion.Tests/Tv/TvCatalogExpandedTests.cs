@@ -917,4 +917,39 @@ public sealed class TvCatalogExpandedTests
         var adminCatalog = service.GetCatalog(admin, "movies", 0, 20, "recent")!;
         Assert.Equal(4, adminCatalog.Total);
     }
+
+    [Fact]
+    public void GetQbitConfig_AutoMapsClientPath_AndBlocksKidsProfiles()
+    {
+        using var context = new CompanionTestContext();
+        context.Config.TvQbitUrl = "http://192.168.1.127:8080";
+        context.Config.TvQbitApiKey = "secret-key";
+        context.Config.TvQbitDownloadPath = "/media/downloads/movies";
+        context.Config.TvQbitClientPath = string.Empty;
+        context.Config.TvPathMappings =
+        [
+            new TvPathMapping { ServerPrefix = "/media", ClientPrefix = "smb://nas/Media" },
+        ];
+
+        var admin = CreateUser("Admin", isAdmin: true);
+        var kid = CreateUser("Masha", isAdmin: false);
+        kid.MaxParentalRatingScore = 6;
+        var (service, _, _, _, _, _, _) = CreateHarness(context, admin);
+
+        var statusAdmin = service.GetStatus(admin);
+        Assert.True(statusAdmin.QbitConfigured);
+        var cfgAdmin = service.GetQbitConfig(admin);
+        Assert.True(cfgAdmin.Configured);
+        Assert.Equal("http://192.168.1.127:8080", cfgAdmin.Url);
+        Assert.Equal("secret-key", cfgAdmin.ApiKey);
+        Assert.Equal("/media/downloads/movies", cfgAdmin.DownloadPath);
+        Assert.Equal("smb://nas/Media/downloads/movies", cfgAdmin.ClientPath);
+
+        var statusKid = service.GetStatus(kid);
+        Assert.False(statusKid.QbitConfigured);
+        var cfgKid = service.GetQbitConfig(kid);
+        Assert.False(cfgKid.Configured);
+        Assert.Null(cfgKid.Url);
+        Assert.Null(cfgKid.ApiKey);
+    }
 }

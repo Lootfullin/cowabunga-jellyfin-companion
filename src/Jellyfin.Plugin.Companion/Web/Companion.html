@@ -57,6 +57,14 @@
         <textarea id="TvPathMappings" rows="4" spellcheck="false" placeholder="P:\ =&gt; /storage/media/P&#10;P:\Movies =&gt; smb://nas/Movies&#10;P:\Series =&gt; smb://nas/Series"></textarea>
         <div class="fieldDescription">Используется для прямого воспроизведения через системные точки монтирования CIFS/NFS (например, <code>/storage/media/P</code> на CoreELEC) или по SMB/NFS. Если путь не совпал, ТВ-клиент автоматически использует Direct Stream через Jellyfin.</div>
       </div>
+      <h2>qBittorrent для Cowabunga TV</h2>
+      <p class="fieldDescription">Укажите qBittorrent один раз здесь — приставки Cowabunga TV в доме смогут автоматически подтягивать эти параметры без набора на экране ТВ (детским профилям данные не передаются).</p>
+      <div class="inputContainer"><label class="inputLabel" for="TvQbitUrl">Адрес WebUI qBittorrent</label><input is="emby-input" type="text" id="TvQbitUrl" placeholder="http://192.168.1.127:8080"></div>
+      <div class="inputContainer"><label class="inputLabel" for="TvQbitApiKey">API-ключ (qBittorrent 5.2+, необязательно)</label><input is="emby-input" type="password" id="TvQbitApiKey" autocomplete="off"></div>
+      <div class="inputContainer"><label class="inputLabel" for="TvQbitUsername">Логин (если без API-ключа)</label><input is="emby-input" type="text" id="TvQbitUsername" autocomplete="off"></div>
+      <div class="inputContainer"><label class="inputLabel" for="TvQbitPassword">Пароль (если без API-ключа)</label><input is="emby-input" type="password" id="TvQbitPassword" autocomplete="off"></div>
+      <div class="inputContainer"><label class="inputLabel" for="TvQbitDownloadPath">Папка загрузок на сервере qBittorrent</label><input is="emby-input" type="text" id="TvQbitDownloadPath" placeholder="/downloads/movies"></div>
+      <div class="inputContainer"><label class="inputLabel" for="TvQbitClientPath">Этот же путь на ТВ-приставке (необязательно — подберётся из сопоставления путей)</label><input is="emby-input" type="text" id="TvQbitClientPath" placeholder="smb://nas/Media/Downloads"></div>
       <button is="emby-button" type="submit" class="raised button-submit block"><span>Сохранить настройки</span></button>
     </form>
     <h2>Переход с трёх плагинов</h2>
@@ -127,6 +135,9 @@
         fields.forEach(function (field) { page.querySelector('#'+field).checked = config[field] === true; });
         page.querySelector('#EnableTvApi').checked = config.EnableTvApi !== false;
         page.querySelector('#TvPathMappings').value = formatMappings(config.TvPathMappings);
+        ['TvQbitUrl','TvQbitApiKey','TvQbitUsername','TvQbitPassword','TvQbitDownloadPath','TvQbitClientPath'].forEach(function (key) {
+          page.querySelector('#' + key).value = config[key] || '';
+        });
         renderLibraries(status.Libraries || [], config);
         page.querySelector('#CompanionStatus').textContent = 'Версия ' + status.Version + '. Изображений в очереди: ' + status.PendingImages + '.';
         page.querySelector('#ImportLegacy').disabled = !(status.LegacyConfigurations || []).length;
@@ -143,6 +154,9 @@
         fields.forEach(function (field) { config[field] = page.querySelector('#'+field).checked; });
         config.EnableTvApi = page.querySelector('#EnableTvApi').checked;
         config.TvPathMappings = tvPathMappings;
+        ['TvQbitUrl','TvQbitApiKey','TvQbitUsername','TvQbitPassword','TvQbitDownloadPath','TvQbitClientPath'].forEach(function (key) {
+          config[key] = (page.querySelector('#' + key).value || '').trim();
+        });
         const ids = new Set(rows.map(function (row) { return row.LibraryId.replace(/-/g,'').toLowerCase(); }));
         config.Libraries = (config.Libraries || []).filter(function (rule) { return !ids.has(rule.LibraryId.replace(/-/g,'').toLowerCase()); }).concat(rows.map(function (row) {
           return {LibraryId:row.LibraryId,Resolver:row.controls.Resolver.checked,Metadata:row.controls.Metadata.checked,Artwork:row.controls.Artwork.checked};

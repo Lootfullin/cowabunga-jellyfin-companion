@@ -55,6 +55,42 @@ public sealed class TvStatusResponse
     [JsonPropertyName("block_unrated_items")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<string>? BlockUnratedItems { get; set; }
+
+    [JsonPropertyName("qbit_configured")]
+    public bool QbitConfigured { get; set; }
+}
+
+public sealed class TvQbitConfigResponse
+{
+    [JsonPropertyName("api_version")]
+    public int ApiVersion { get; set; } = 1;
+
+    [JsonPropertyName("configured")]
+    public bool Configured { get; set; }
+
+    [JsonPropertyName("url")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Url { get; set; }
+
+    [JsonPropertyName("api_key")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ApiKey { get; set; }
+
+    [JsonPropertyName("username")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Username { get; set; }
+
+    [JsonPropertyName("password")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Password { get; set; }
+
+    [JsonPropertyName("download_path")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? DownloadPath { get; set; }
+
+    [JsonPropertyName("client_path")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ClientPath { get; set; }
 }
 
 public sealed class TvProfileItem

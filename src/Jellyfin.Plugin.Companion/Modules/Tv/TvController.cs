@@ -58,6 +58,15 @@ public sealed class TvController : ControllerBase
         return Ok(_catalog.GetProfiles(user, users));
     }
 
+    [HttpGet("qbit-config")]
+    public async Task<ActionResult<TvQbitConfigResponse>> GetQbitConfig()
+    {
+        if (!IsTvApiEnabled()) return NotFound();
+        var user = await ResolveUserAsync().ConfigureAwait(false);
+        if (user is null) return Unauthorized();
+        return Ok(_catalog.GetQbitConfig(user));
+    }
+
     [HttpGet("diagnostics")]
     public async Task<ActionResult<TvDiagnosticsResponse>> GetDiagnostics()
     {
