@@ -673,7 +673,7 @@ public sealed class TvCatalogExpandedTests
         var adminOk = Assert.IsType<OkObjectResult>((await adminController.GetDiagnostics()).Result);
         var adminDiag = Assert.IsType<TvDiagnosticsResponse>(adminOk.Value);
         Assert.Equal(1, adminDiag.ApiVersion);
-        Assert.Equal("1.5.0", adminDiag.CompanionVersion);
+        Assert.Equal("1.5.1", adminDiag.CompanionVersion);
         Assert.Equal("srv-99999", adminDiag.ServerId);
         Assert.Equal("Admin", adminDiag.UserName);
         Assert.True(adminDiag.IsAdministrator);
@@ -1001,5 +1001,78 @@ public sealed class TvCatalogExpandedTests
 
         var recentAsc = service.GetCatalog(user, "movies", sort: "recent_asc")!;
         Assert.Equal(["Princess Mononoke", "Unknown Era", "Metropolis", "Dune: Part Two"], recentAsc.Items.Select(i => i.Title).ToArray());
+    }
+
+    [Fact]
+    public void HomePopulatesNextUpOrderedByMostRecentWatchAndStripsCollectionSuffixes()
+    {
+        using var context = new CompanionTestContext();
+        var user = CreateUser();
+        var (service, _, userData, _, _, eventHub, _) = CreateHarness(context, user);
+        using var _hub = eventHub;
+
+        // Series A: S01E01 watched earlier -> S01E02 should be NextUp (2nd)
+        var seriesA = new Series { Id = Guid.NewGuid(), Name = "Andor" };
+        var a1 = new Episode { Id = Guid.NewGuid(), Name = "Kassa", SeriesId = seriesA.Id, ParentIndexNumber = 1, IndexNumber = 1 };
+        var a2 = new Episode { Id = Guid.NewGuid(), Name = "That Would Be Me", SeriesId = seriesA.Id, ParentIndexNumber = 1, IndexNumber = 2 };
+
+        // Series B: S01E01 watched most recently -> S02E01 crosses season boundary -> NextUp (1st)
+        var seriesB = new Series { Id = Guid.NewGuid(), Name = "Severance" };
+        var b1 = new Episode { Id = Guid.NewGuid(), Name = "Good News About Hell", SeriesId = seriesB.Id, ParentIndexNumber = 1, IndexNumber = 1 };
+        var b2 = new Episode { Id = Guid.NewGuid(), Name = "Hello, Ms. Cobel", SeriesId = seriesB.Id, ParentIndexNumber = 2, IndexNumber = 1 };
+
+        // Series C: S01E01 watched, S01E02 in Continue Watching -> excluded from NextUp
+        var seriesC = new Series { Id = Guid.NewGuid(), Name = "Silo" };
+        var c1 = new Episode { Id = Guid.NewGuid(), Name = "Freedom Day", SeriesId = seriesC.Id, ParentIndexNumber = 1, IndexNumber = 1 };
+        var c2 = new Episode { Id = Guid.NewGuid(), Name = "Holston's Pick", SeriesId = seriesC.Id, ParentIndexNumber = 1, IndexNumber = 2 };
+        var c3 = new Episode { Id = Guid.NewGuid(), Name = "Machines", SeriesId = seriesC.Id, ParentIndexNumber = 1, IndexNumber = 3 };
+
+        // Series D: never watched -> excluded from NextUp
+        var seriesD = new Series { Id = Guid.NewGuid(), Name = "Unstarted" };
+        var d1 = new Episode { Id = Guid.NewGuid(), Name = "Pilot", SeriesId = seriesD.Id, ParentIndexNumber = 1, IndexNumber = 1 };
+
+        var colRu = new BoxSet { Id = Guid.NewGuid(), Name = "Ип Ман (Коллекция)", DateCreated = new DateTime(2026, 2, 1) };
+        var colEn = new BoxSet { Id = Guid.NewGuid(), Name = "The Matrix Collection", DateCreated = new DateTime(2026, 1, 1) };
+        var colKeep = new BoxSet { Id = Guid.NewGuid(), Name = "Властелин Колец (Гоблин)", DateCreated = new DateTime(2025, 12, 1) };
+
+        context.Manager.Setup(m => m.GetItemById(seriesA.Id)).Returns(seriesA);
+        context.Manager.Setup(m => m.GetItemById(seriesB.Id)).Returns(seriesB);
+        context.Manager.Setup(m => m.GetItemById(seriesC.Id)).Returns(seriesC);
+        context.Manager.Setup(m => m.GetItemById(seriesD.Id)).Returns(seriesD);
+
+        context.Manager.Setup(m => m.GetItemList(It.Is<InternalItemsQuery>(q => q.IsResumable == true)))
+            .Returns([c2]);
+        context.Manager.Setup(m => m.GetItemList(It.Is<InternalItemsQuery>(q => q.IsResumable != true && q.IncludeItemTypes.Contains(BaseItemKind.Episode))))
+            .Returns([a1, a2, b1, b2, c1, c2, c3, d1]);
+        context.Manager.Setup(m => m.GetItemList(It.Is<InternalItemsQuery>(q => q.IncludeItemTypes.Contains(BaseItemKind.Series))))
+            .Returns([seriesA, seriesB, seriesC, seriesD]);
+        context.Manager.Setup(m => m.GetItemList(It.Is<InternalItemsQuery>(q => q.IncludeItemTypes.Contains(BaseItemKind.BoxSet))))
+            .Returns([colRu, colEn, colKeep]);
+
+        userData.Setup(u => u.GetUserData(user, a1)).Returns(new UserItemData { Key = "a1", Played = true, LastPlayedDate = new DateTime(2026, 2, 1, 10, 0, 0, DateTimeKind.Utc) });
+        userData.Setup(u => u.GetUserData(user, a2)).Returns(new UserItemData { Key = "a2", Played = false });
+        userData.Setup(u => u.GetUserData(user, b1)).Returns(new UserItemData { Key = "b1", Played = true, LastPlayedDate = new DateTime(2026, 2, 5, 18, 0, 0, DateTimeKind.Utc) });
+        userData.Setup(u => u.GetUserData(user, b2)).Returns(new UserItemData { Key = "b2", Played = false });
+        userData.Setup(u => u.GetUserData(user, c1)).Returns(new UserItemData { Key = "c1", Played = true, LastPlayedDate = new DateTime(2026, 2, 6, 12, 0, 0, DateTimeKind.Utc) });
+        userData.Setup(u => u.GetUserData(user, c2)).Returns(new UserItemData { Key = "c2", Played = false, PlaybackPositionTicks = TimeSpan.FromMinutes(10).Ticks, LastPlayedDate = new DateTime(2026, 2, 6, 13, 0, 0, DateTimeKind.Utc) });
+        userData.Setup(u => u.GetUserData(user, c3)).Returns(new UserItemData { Key = "c3", Played = false });
+        userData.Setup(u => u.GetUserData(user, d1)).Returns(new UserItemData { Key = "d1", Played = false });
+
+        var home = service.GetHome(user, limit: 20);
+        Assert.Equal([c2.Id.ToString("N")], home.Shelves.ContinueWatching.Select(i => i.Id).ToArray());
+        Assert.Equal([b2.Id.ToString("N"), a2.Id.ToString("N")], home.Shelves.NextUp.Select(i => i.Id).ToArray());
+        Assert.Equal("Severance · S02E01", home.Shelves.NextUp[0].Subtitle);
+        Assert.Equal("Andor · S01E02", home.Shelves.NextUp[1].Subtitle);
+
+        // Verify snake_case JSON property name "next_up"
+        var json = JsonSerializer.Serialize(home);
+        using var doc = JsonDocument.Parse(json);
+        Assert.True(doc.RootElement.GetProperty("shelves").TryGetProperty("next_up", out var nextUpProp));
+        Assert.Equal(2, nextUpProp.GetArrayLength());
+
+        // Collection display titles strip "(Коллекция)" and "Collection" while preserving other parentheticals
+        Assert.Equal(["Ип Ман", "The Matrix", "Властелин Колец (Гоблин)"], home.Shelves.Collections.Select(c => c.Title).ToArray());
+        var colCatalog = service.GetCatalog(user, "collections", sort: "title")!;
+        Assert.Equal(["The Matrix", "Властелин Колец (Гоблин)", "Ип Ман"], colCatalog.Items.Select(c => c.Title).ToArray());
     }
 }

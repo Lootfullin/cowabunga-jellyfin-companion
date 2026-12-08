@@ -256,6 +256,9 @@ public sealed class TvHomeShelves
     [JsonPropertyName("continue_watching")]
     public IReadOnlyList<TvSummaryItem> ContinueWatching { get; set; } = [];
 
+    [JsonPropertyName("next_up")]
+    public IReadOnlyList<TvSummaryItem> NextUp { get; set; } = [];
+
     [JsonPropertyName("latest_movies")]
     public IReadOnlyList<TvSummaryItem> LatestMovies { get; set; } = [];
 

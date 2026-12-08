@@ -586,6 +586,8 @@ public sealed partial class TvCatalogService
             .Take(clampedLimit)
             .ToArray();
 
+        var nextUpEntries = ResolveNextUpEpisodes(episodesRaw, continueEntries, user, clampedLimit);
+
         var seriesCache = new Dictionary<Guid, Series?>();
         var seasonCache = new Dictionary<Guid, Season?>();
         var albumCache = new Dictionary<Guid, MusicAlbum?>();
@@ -593,6 +595,9 @@ public sealed partial class TvCatalogService
 
         var continueShelf = continueEntries
             .Select(entry => BuildSummaryItem(entry.Item, user, entry.Data, includePlayback: false, seriesCache, seasonCache, albumCache, artistCache))
+            .ToArray();
+        var nextUpShelf = nextUpEntries
+            .Select(entry => BuildSummaryItem(entry.Episode, user, entry.Data, includePlayback: false, seriesCache, seasonCache, albumCache, artistCache))
             .ToArray();
         var latestMoviesShelf = latestMovies
             .Select(item => BuildSummaryItem(item, user, null, includePlayback: false, seriesCache, seasonCache, albumCache, artistCache))
@@ -631,6 +636,7 @@ public sealed partial class TvCatalogService
             albumsRaw.Count,
             playlistsRaw.Count,
             continueEntries,
+            nextUpEntries,
             latestMovies,
             latestEpisodes,
             latestSeries,
@@ -657,6 +663,7 @@ public sealed partial class TvCatalogService
             Shelves = new TvHomeShelves
             {
                 ContinueWatching = continueShelf,
+                NextUp = nextUpShelf,
                 LatestMovies = latestMoviesShelf,
                 LatestEpisodes = latestEpisodesShelf,
                 LatestSeries = latestSeriesShelf,
@@ -1982,7 +1989,7 @@ public sealed partial class TvCatalogService
             Playlist => "playlist",
             _ => "item",
         };
-        target.Title = item.Name ?? string.Empty;
+        target.Title = item is BoxSet ? FormatCollectionTitle(item.Name) : (item.Name ?? string.Empty);
         target.OriginalTitle = string.IsNullOrWhiteSpace(item.OriginalTitle) ? null : item.OriginalTitle;
         target.Year = item.ProductionYear ?? item.PremiereDate?.Year;
         target.Subtitle = subtitle;
@@ -2281,6 +2288,106 @@ public sealed partial class TvCatalogService
 
         // 3. Series not started yet -> first episode (e.g. S01E01).
         return BuildSummaryItem(ordered[0].Episode, user, ordered[0].Data, includePlayback: true, seriesCache, seasonCache, albumCache, artistCache);
+    }
+
+    private (Episode Episode, UserItemData? Data, DateTime LastWatchedUtc)[] ResolveNextUpEpisodes(
+        List<BaseItem> episodesRaw,
+        (BaseItem Item, UserItemData? Data)[] continueEntries,
+        User user,
+        int limit)
+    {
+        if (episodesRaw.Count == 0)
+        {
+            return [];
+        }
+
+        var continueIds = new HashSet<Guid>(continueEntries.Select(entry => entry.Item.Id));
+        var candidates = new List<(Episode Episode, UserItemData? Data, DateTime LastWatchedUtc)>();
+
+        foreach (var group in episodesRaw.OfType<Episode>().Where(ep => ep.SeriesId != Guid.Empty).GroupBy(ep => ep.SeriesId))
+        {
+            var allEpisodes = group.ToArray();
+            var regularEpisodes = allEpisodes.Where(ep => (ep.ParentIndexNumber ?? 0) > 0).ToArray();
+            var pool = regularEpisodes.Length > 0 ? regularEpisodes : allEpisodes;
+
+            var ordered = pool
+                .OrderBy(ep => ep.ParentIndexNumber ?? int.MaxValue)
+                .ThenBy(ep => ep.IndexNumber ?? int.MaxValue)
+                .ThenBy(ep => ep.PremiereDate ?? DateTime.MaxValue)
+                .ThenBy(ep => ep.Name, StringComparer.OrdinalIgnoreCase)
+                .Select(ep => (Episode: ep, Data: GetUserDataSafe(user, ep)))
+                .ToArray();
+
+            var lastPlayedIndex = Array.FindLastIndex(ordered, entry => entry.Data?.Played == true);
+            if (lastPlayedIndex < 0)
+            {
+                continue;
+            }
+
+            var lastWatchedUtc = DateTime.MinValue;
+            foreach (var entry in ordered)
+            {
+                if (entry.Data?.Played == true && entry.Data.LastPlayedDate is DateTime playedDate && playedDate > lastWatchedUtc)
+                {
+                    lastWatchedUtc = playedDate;
+                }
+            }
+
+            Episode? nextEpisode = null;
+            UserItemData? nextData = null;
+            for (var i = lastPlayedIndex + 1; i < ordered.Length; i++)
+            {
+                if (ordered[i].Data?.Played != true)
+                {
+                    nextEpisode = ordered[i].Episode;
+                    nextData = ordered[i].Data;
+                    break;
+                }
+            }
+
+            if (nextEpisode is null || continueIds.Contains(nextEpisode.Id))
+            {
+                continue;
+            }
+
+            candidates.Add((nextEpisode, nextData, lastWatchedUtc));
+        }
+
+        return candidates
+            .OrderByDescending(entry => entry.LastWatchedUtc)
+            .ThenByDescending(entry => entry.Episode.DateCreated)
+            .ThenBy(entry => entry.Episode.Name, StringComparer.OrdinalIgnoreCase)
+            .Take(limit)
+            .ToArray();
+    }
+
+    private static string FormatCollectionTitle(string? name)
+    {
+        var trimmed = (name ?? string.Empty).Trim();
+        if (trimmed.Length == 0)
+        {
+            return string.Empty;
+        }
+
+        const string ruSuffix = " (Коллекция)";
+        if (trimmed.Length > ruSuffix.Length && trimmed.EndsWith(ruSuffix, StringComparison.OrdinalIgnoreCase))
+        {
+            return trimmed[..^ruSuffix.Length].TrimEnd();
+        }
+
+        const string enParenSuffix = " (Collection)";
+        if (trimmed.Length > enParenSuffix.Length && trimmed.EndsWith(enParenSuffix, StringComparison.OrdinalIgnoreCase))
+        {
+            return trimmed[..^enParenSuffix.Length].TrimEnd();
+        }
+
+        const string enSuffix = " Collection";
+        if (trimmed.Length > enSuffix.Length && trimmed.EndsWith(enSuffix, StringComparison.OrdinalIgnoreCase))
+        {
+            return trimmed[..^enSuffix.Length].TrimEnd();
+        }
+
+        return trimmed;
     }
 
     private (MusicAlbum Album, DateTime LastPlayedUtc)[] ResolveRecentlyPlayedAlbums(
@@ -3693,6 +3800,7 @@ public sealed partial class TvCatalogService
         int albumCount,
         int playlistCount,
         (BaseItem Item, UserItemData? Data)[] continueEntries,
+        (Episode Episode, UserItemData? Data, DateTime LastWatchedUtc)[] nextUpEntries,
         BaseItem[] latestMovies,
         BaseItem[] latestEpisodes,
         BaseItem[] latestSeries,
@@ -3723,6 +3831,15 @@ public sealed partial class TvCatalogService
                 .Append(entry.Data?.Played == true ? 1 : 0).Append(':')
                 .Append(entry.Data?.IsFavorite == true ? 1 : 0).Append(':')
                 .Append(entry.Data?.LastPlayedDate?.Ticks ?? 0);
+        }
+
+        foreach (var entry in nextUpEntries)
+        {
+            if (entry.Episode.DateLastSaved.Ticks > maxSaved) maxSaved = entry.Episode.DateLastSaved.Ticks;
+            sb.Append("|nu:")
+                .Append(entry.Episode.Id.ToString("N")).Append(':')
+                .Append(entry.LastWatchedUtc.Ticks).Append(':')
+                .Append(entry.Data?.PlaybackPositionTicks ?? 0);
         }
 
         void AppendShelf(string tag, BaseItem[] shelf)
