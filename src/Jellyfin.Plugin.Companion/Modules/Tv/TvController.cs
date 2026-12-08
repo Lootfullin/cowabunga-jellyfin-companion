@@ -67,6 +67,47 @@ public sealed class TvController : ControllerBase
         return Ok(_catalog.GetQbitConfig(user));
     }
 
+    [HttpGet("qbit/stream")]
+    [HttpHead("qbit/stream")]
+    public async Task<IActionResult> StreamQbitFile([FromQuery] string? path)
+    {
+        if (!IsTvApiEnabled()) return NotFound();
+        var user = await ResolveUserAsync().ConfigureAwait(false);
+        if (user is null) return Unauthorized();
+
+        var (fullPath, contentType, statusCode, error) = _catalog.TryResolveQbitStreamFile(user, path);
+        if (statusCode != StatusCodes.Status200OK || string.IsNullOrEmpty(fullPath) || string.IsNullOrEmpty(contentType))
+        {
+            return StatusCode(statusCode, error);
+        }
+
+        FileStream stream;
+        try
+        {
+            stream = new FileStream(
+                fullPath,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete,
+                bufferSize: 65536,
+                useAsync: true);
+        }
+        catch (FileNotFoundException)
+        {
+            return NotFound("Requested video file was not found.");
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return NotFound("Requested video file was not found.");
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, "Access to requested video file was denied.");
+        }
+
+        return File(stream, contentType, enableRangeProcessing: true);
+    }
+
     [HttpGet("diagnostics")]
     public async Task<ActionResult<TvDiagnosticsResponse>> GetDiagnostics()
     {

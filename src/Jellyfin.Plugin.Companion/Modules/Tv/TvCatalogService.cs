@@ -31,7 +31,19 @@ public sealed partial class TvCatalogService : IDisposable
     private const double PlayedThresholdRatio = 0.90;
     private const double MinResumeSeconds = 30.0;
     private const int MaxCacheEntries = 512;
-    private static readonly TimeSpan CacheTtl = TimeSpan.FromSeconds(60);
+    internal static readonly TimeSpan CacheTtl = TimeSpan.FromMinutes(30);
+
+    private static readonly Dictionary<string, string> QbitStreamVideoMimeTypes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        [".mkv"] = "video/x-matroska",
+        [".mp4"] = "video/mp4",
+        [".m4v"] = "video/mp4",
+        [".avi"] = "video/x-msvideo",
+        [".ts"] = "video/mp2t",
+        [".m2ts"] = "video/mp2t",
+        [".mov"] = "video/quicktime",
+        [".webm"] = "video/webm",
+    };
 
     private readonly record struct CacheToken(long GlobalVersion, long UserVersion, string ArtworkRevision);
 
@@ -341,6 +353,177 @@ public sealed partial class TvCatalogService : IDisposable
             PathMappings = mappings,
             LibraryFolders = libFolders,
         };
+    }
+
+    public (string? FullPath, string? ContentType, int StatusCode, string? Error) TryResolveQbitStreamFile(
+        User user,
+        string? requestedPath)
+    {
+        if (HasParentalRestrictions(user))
+        {
+            return (null, null, 403, "Kids profiles cannot stream qBittorrent files.");
+        }
+
+        if (string.IsNullOrWhiteSpace(requestedPath))
+        {
+            return (null, null, 400, "File path is required.");
+        }
+
+        var trimmed = requestedPath.Trim();
+        if (trimmed.Contains('\0')
+            || NetworkSchemes.Any(scheme => trimmed.StartsWith(scheme, StringComparison.OrdinalIgnoreCase))
+            || TvHandoffRegistry.HasParentTraversalSegment(trimmed.Replace('\\', '/'))
+            || !Path.IsPathFullyQualified(trimmed))
+        {
+            return (null, null, 403, "Path is not allowed.");
+        }
+
+        string fullPath;
+        try
+        {
+            fullPath = Path.GetFullPath(trimmed);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return (null, null, 403, "Invalid file path.");
+        }
+
+        var comparison = OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+        var allowedRoots = CollectAllowedQbitStreamRoots();
+        if (!IsPathStrictlyInsideAnyRoot(fullPath, allowedRoots, comparison))
+        {
+            return (null, null, 403, "Path is outside configured media roots.");
+        }
+
+        var extension = Path.GetExtension(fullPath);
+        if (string.IsNullOrEmpty(extension) || !QbitStreamVideoMimeTypes.TryGetValue(extension, out var contentType))
+        {
+            return (null, null, 403, "File type is not allowed for streaming.");
+        }
+
+        if (!File.Exists(fullPath))
+        {
+            return (null, null, 404, "Requested video file was not found.");
+        }
+
+        try
+        {
+            var resolvedLink = new FileInfo(fullPath).ResolveLinkTarget(returnFinalTarget: true);
+            if (resolvedLink is not null)
+            {
+                var targetFullPath = Path.GetFullPath(resolvedLink.FullName);
+                if (!IsPathStrictlyInsideAnyRoot(targetFullPath, allowedRoots, comparison))
+                {
+                    return (null, null, 403, "Resolved file target is outside configured media roots.");
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return (null, null, 403, "Unable to verify file path.");
+        }
+
+        return (fullPath, contentType, 200, null);
+    }
+
+    private List<string> CollectAllowedQbitStreamRoots()
+    {
+        var config = CompanionPlugin.GetConfiguration();
+        var rawRoots = new List<string?>
+        {
+            config.TvQbitMoviePath,
+            config.TvQbitAnimationPath,
+            config.TvQbitSeriesPath,
+            config.TvQbitDownloadPath,
+        };
+
+        var folders = _libraryManager.GetVirtualFolders() ?? [];
+        foreach (var folder in folders)
+        {
+            if (folder?.Locations is null)
+            {
+                continue;
+            }
+
+            foreach (var location in folder.Locations)
+            {
+                rawRoots.Add(location);
+            }
+        }
+
+        var roots = new List<string>();
+        foreach (var raw in rawRoots)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                continue;
+            }
+
+            var candidate = raw.Trim();
+            if (candidate.Contains('\0')
+                || NetworkSchemes.Any(scheme => candidate.StartsWith(scheme, StringComparison.OrdinalIgnoreCase))
+                || TvHandoffRegistry.HasParentTraversalSegment(candidate.Replace('\\', '/'))
+                || !Path.IsPathFullyQualified(candidate))
+            {
+                continue;
+            }
+
+            try
+            {
+                var canonical = NormalizeCanonicalRoot(Path.GetFullPath(candidate));
+                if (canonical.Length > 0)
+                {
+                    roots.Add(canonical);
+                }
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                // Ignore malformed configured paths.
+            }
+        }
+
+        return roots;
+    }
+
+    private static string NormalizeCanonicalRoot(string canonicalPath)
+    {
+        var root = Path.GetPathRoot(canonicalPath);
+        if (!string.IsNullOrEmpty(root) && canonicalPath.Length == root.Length)
+        {
+            return canonicalPath;
+        }
+
+        return canonicalPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+    }
+
+    private static bool IsPathStrictlyInsideAnyRoot(
+        string canonicalFilePath,
+        IReadOnlyList<string> canonicalRoots,
+        StringComparison comparison)
+    {
+        foreach (var root in canonicalRoots)
+        {
+            if (!canonicalFilePath.StartsWith(root, comparison) || canonicalFilePath.Length <= root.Length)
+            {
+                continue;
+            }
+
+            var lastRootChar = root[^1];
+            if (lastRootChar == Path.DirectorySeparatorChar || lastRootChar == Path.AltDirectorySeparatorChar)
+            {
+                return true;
+            }
+
+            var boundary = canonicalFilePath[root.Length];
+            if (boundary == Path.DirectorySeparatorChar || boundary == Path.AltDirectorySeparatorChar)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     public TvProfilesResponse GetProfiles(User currentUser, IEnumerable<User> allUsers)

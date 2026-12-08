@@ -1343,5 +1343,128 @@ public sealed class TvCatalogExpandedTests
         var fullDesc = service.GetCatalog(user, "movies", limit: 0, sort: "year_desc")!;
         Assert.Equal(250, fullDesc.Items.Count);
         Assert.Equal(250, streamCalls);
+        Assert.Equal(TimeSpan.FromMinutes(30), TvCatalogService.CacheTtl);
+    }
+
+    [Fact]
+    public async Task QbitStreamServesValidVideoWithRangeProcessingAndConcurrentWriterAccess()
+    {
+        using var context = new CompanionTestContext();
+        var qbitMoviesDir = Path.Combine(context.Root, "qbit-movies");
+        var libSeriesDir = Path.Combine(context.Root, "library-series");
+        Directory.CreateDirectory(qbitMoviesDir);
+        Directory.CreateDirectory(libSeriesDir);
+
+        context.Config.TvQbitMoviePath = qbitMoviesDir;
+        context.Manager.Setup(m => m.GetVirtualFolders()).Returns(new List<VirtualFolderInfo>
+        {
+            new() { Name = "Сериалы", Locations = [libSeriesDir] },
+        });
+
+        var qbitVideoPath = Path.Combine(qbitMoviesDir, "Street Fighter (2026).mkv");
+        var libVideoPath = Path.Combine(libSeriesDir, "Episode01.mp4");
+        var payload = "MATROSKA-LIVE-DOWNLOAD-CHUNK"u8.ToArray();
+        await File.WriteAllBytesAsync(libVideoPath, "MP4-DATA"u8.ToArray());
+
+        var user = CreateUser();
+        var (_, controller, _, _, _, eventHub, _) = CreateHarness(context, user);
+        using var _hub = eventHub;
+
+        // Simulate qBittorrent holding the file open for writing while Kodi reads via HTTP range stream.
+        using (var writer = new FileStream(
+            qbitVideoPath,
+            FileMode.Create,
+            FileAccess.ReadWrite,
+            FileShare.ReadWrite | FileShare.Delete))
+        {
+            await writer.WriteAsync(payload);
+            await writer.FlushAsync();
+
+            var result = await controller.StreamQbitFile(qbitVideoPath);
+            var fileResult = Assert.IsType<FileStreamResult>(result);
+            using (fileResult.FileStream)
+            {
+                Assert.True(fileResult.EnableRangeProcessing);
+                Assert.Equal("video/x-matroska", fileResult.ContentType);
+
+                var buffer = new byte[payload.Length];
+                var read = await fileResult.FileStream.ReadAsync(buffer);
+                Assert.Equal(payload.Length, read);
+                Assert.Equal(payload, buffer);
+            }
+        }
+
+        // Also allow streaming video files from configured Jellyfin library Locations roots.
+        var libResult = await controller.StreamQbitFile(libVideoPath);
+        var libFileResult = Assert.IsType<FileStreamResult>(libResult);
+        using (libFileResult.FileStream)
+        {
+            Assert.True(libFileResult.EnableRangeProcessing);
+            Assert.Equal("video/mp4", libFileResult.ContentType);
+        }
+    }
+
+    [Fact]
+    public async Task QbitStreamRejectsTraversalOutsideRootsKidsAndNonVideoExtensions()
+    {
+        using var context = new CompanionTestContext();
+        var qbitMoviesDir = Path.Combine(context.Root, "qbit-movies");
+        var siblingDir = Path.Combine(context.Root, "qbit-movies-evil");
+        var outsideDir = Path.Combine(context.Root, "outside");
+        Directory.CreateDirectory(qbitMoviesDir);
+        Directory.CreateDirectory(siblingDir);
+        Directory.CreateDirectory(outsideDir);
+
+        context.Config.TvQbitMoviePath = qbitMoviesDir;
+        context.Manager.Setup(m => m.GetVirtualFolders()).Returns(new List<VirtualFolderInfo>());
+
+        var validVideo = Path.Combine(qbitMoviesDir, "valid.mkv");
+        var nonVideo = Path.Combine(qbitMoviesDir, "notes.txt");
+        var siblingVideo = Path.Combine(siblingDir, "escape.mkv");
+        var outsideVideo = Path.Combine(outsideDir, "secret.mkv");
+        var missingVideo = Path.Combine(qbitMoviesDir, "missing.mkv");
+
+        await File.WriteAllBytesAsync(validVideo, [1, 2, 3]);
+        await File.WriteAllTextAsync(nonVideo, "not a video");
+        await File.WriteAllBytesAsync(siblingVideo, [1, 2, 3]);
+        await File.WriteAllBytesAsync(outsideVideo, [1, 2, 3]);
+
+        var adult = CreateUser("Adult");
+        var (_, adultController, _, _, _, adultHub, _) = CreateHarness(context, adult);
+        using var _adultHub = adultHub;
+
+        // Path traversal ("..") returns 403
+        var traversalPath = Path.Combine(qbitMoviesDir, "..", "outside", "secret.mkv");
+        var traversalResult = Assert.IsType<ObjectResult>(await adultController.StreamQbitFile(traversalPath));
+        Assert.Equal(StatusCodes.Status403Forbidden, traversalResult.StatusCode);
+
+        // Sibling prefix bypass ("qbit-movies-evil") returns 403
+        var siblingResult = Assert.IsType<ObjectResult>(await adultController.StreamQbitFile(siblingVideo));
+        Assert.Equal(StatusCodes.Status403Forbidden, siblingResult.StatusCode);
+
+        // Arbitrary path outside allowed roots returns 403
+        var outsideResult = Assert.IsType<ObjectResult>(await adultController.StreamQbitFile(outsideVideo));
+        Assert.Equal(StatusCodes.Status403Forbidden, outsideResult.StatusCode);
+
+        // Non-video extension inside allowed root returns 403
+        var nonVideoResult = Assert.IsType<ObjectResult>(await adultController.StreamQbitFile(nonVideo));
+        Assert.Equal(StatusCodes.Status403Forbidden, nonVideoResult.StatusCode);
+
+        // Missing valid video inside allowed root returns 404
+        var missingResult = Assert.IsType<ObjectResult>(await adultController.StreamQbitFile(missingVideo));
+        Assert.Equal(StatusCodes.Status404NotFound, missingResult.StatusCode);
+
+        // Empty/whitespace path returns 400
+        var emptyResult = Assert.IsType<ObjectResult>(await adultController.StreamQbitFile("   "));
+        Assert.Equal(StatusCodes.Status400BadRequest, emptyResult.StatusCode);
+
+        // Kids profile returns 403 even for a valid video inside allowed root
+        var kid = CreateUser("Kid");
+        kid.MaxParentalRatingScore = 6;
+        var (_, kidController, _, _, _, kidHub, _) = CreateHarness(context, kid);
+        using var _kidHub = kidHub;
+
+        var kidResult = Assert.IsType<ObjectResult>(await kidController.StreamQbitFile(validVideo));
+        Assert.Equal(StatusCodes.Status403Forbidden, kidResult.StatusCode);
     }
 }
