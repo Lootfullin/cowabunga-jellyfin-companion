@@ -374,7 +374,7 @@ public sealed class TvCatalogExpandedTests
         Assert.Equal("Weekend Watch", plItem.Title);
         Assert.Equal(2, plItem.ItemCount);
         Assert.Equal("2", plItem.Subtitle);
-        Assert.Equal($"/Items/{playlist.Id:N}/Images/Primary?format=Jpg&quality=82&maxWidth=480", plItem.Art.Poster);
+        Assert.Equal($"/Items/{playlist.Id:N}/Images/Primary?format=Jpg&quality=88&maxWidth=600", plItem.Art.Poster);
     }
 
     [Fact]
@@ -673,7 +673,7 @@ public sealed class TvCatalogExpandedTests
         var adminOk = Assert.IsType<OkObjectResult>((await adminController.GetDiagnostics()).Result);
         var adminDiag = Assert.IsType<TvDiagnosticsResponse>(adminOk.Value);
         Assert.Equal(1, adminDiag.ApiVersion);
-        Assert.Equal("1.5.2", adminDiag.CompanionVersion);
+        Assert.Equal("1.5.3", adminDiag.CompanionVersion);
         Assert.Equal("srv-99999", adminDiag.ServerId);
         Assert.Equal("Admin", adminDiag.UserName);
         Assert.True(adminDiag.IsAdministrator);

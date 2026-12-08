@@ -42,6 +42,23 @@ public sealed class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
                 ClientPrefix = mapping.ClientPrefix.Trim()
             })
             .ToList();
+        config.TvQbitUrl = (config.TvQbitUrl ?? string.Empty).Trim();
+        config.TvQbitApiKey = (config.TvQbitApiKey ?? string.Empty).Trim();
+        config.TvQbitUsername = (config.TvQbitUsername ?? string.Empty).Trim();
+        config.TvQbitPassword = (config.TvQbitPassword ?? string.Empty).Trim();
+        config.TvQbitDownloadPath = (config.TvQbitDownloadPath ?? string.Empty).Trim();
+        config.TvQbitClientPath = (config.TvQbitClientPath ?? string.Empty).Trim();
+        config.TvQbitSaveMode = string.IsNullOrWhiteSpace(config.TvQbitSaveMode)
+            ? "folders"
+            : config.TvQbitSaveMode.Trim().ToLowerInvariant();
+        config.TvQbitMoviePath = (config.TvQbitMoviePath ?? string.Empty).Trim();
+        config.TvQbitAnimationPath = (config.TvQbitAnimationPath ?? string.Empty).Trim();
+        config.TvQbitSeriesPath = (config.TvQbitSeriesPath ?? string.Empty).Trim();
+        config.TvQbitMovieTemplate = (config.TvQbitMovieTemplate ?? string.Empty).Trim();
+        config.TvQbitSeriesTemplate = (config.TvQbitSeriesTemplate ?? string.Empty).Trim();
+        config.TvQbitMovieCategory = (config.TvQbitMovieCategory ?? string.Empty).Trim();
+        config.TvQbitAnimationCategory = (config.TvQbitAnimationCategory ?? string.Empty).Trim();
+        config.TvQbitSeriesCategory = (config.TvQbitSeriesCategory ?? string.Empty).Trim();
         config.RefreshIntervalMinutes = Math.Clamp(config.RefreshIntervalMinutes, 1, 1440);
         if (config.StorageMode is not (PluginConfiguration.JellyfinStorage or PluginConfiguration.MediaFolderStorage))
             throw new ArgumentException("Unknown artwork storage mode.");

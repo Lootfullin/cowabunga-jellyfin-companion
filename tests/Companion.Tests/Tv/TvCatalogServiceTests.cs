@@ -226,7 +226,7 @@ public sealed class TvCatalogServiceTests
         var okResult = Assert.IsType<OkObjectResult>((await controller.GetStatus()).Result);
         var status = Assert.IsType<TvStatusResponse>(okResult.Value);
         Assert.Equal(1, status.ApiVersion);
-        Assert.Equal("1.5.2", status.CompanionVersion);
+        Assert.Equal("1.5.3", status.CompanionVersion);
         Assert.True(status.Enabled);
         Assert.Equal("srv-12345", status.ServerId);
         Assert.Equal(admin.Id.ToString("N"), status.UserId);
@@ -389,7 +389,7 @@ public sealed class TvCatalogServiceTests
         Assert.Equal(8.6, card.Ratings["tmdb"]);
         Assert.Equal(["Christopher Nolan"], card.Director);
         Assert.Equal("Cooper", Assert.Single(card.Cast).Role);
-        Assert.Equal($"/Items/{mcconaughey.Id:N}/Images/Primary?format=Jpg&quality=82&maxWidth=300", card.Cast[0].Portrait);
+        Assert.Equal($"/Items/{mcconaughey.Id:N}/Images/Primary?format=Jpg&quality=85&maxWidth=300", card.Cast[0].Portrait);
 
         // Series card + Season episodes with playback
         context.Config.TvPathMappings = [new TvPathMapping { ServerPrefix = @"P:\Series", ClientPrefix = "smb://nas/Series" }];
@@ -451,7 +451,7 @@ public sealed class TvCatalogServiceTests
         var byPerson = service.Search(user, "вильнёв", 20);
         var foundPerson = Assert.Single(byPerson.People);
         Assert.Equal("Дени Вильнёв", foundPerson.Name);
-        Assert.Equal($"/Items/{person.Id:N}/Images/Primary?format=Jpg&quality=82&maxWidth=300", foundPerson.Portrait);
+        Assert.Equal($"/Items/{person.Id:N}/Images/Primary?format=Jpg&quality=85&maxWidth=300", foundPerson.Portrait);
     }
 
     [Fact]

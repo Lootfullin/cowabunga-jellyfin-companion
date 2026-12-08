@@ -59,4 +59,53 @@ public sealed class CompanionConfigurationTests : IDisposable
         Assert.Equal("Cowabunga Jellyfin Companion",_context.Plugin.Name);
         foreach(var page in _context.Plugin.GetPages()) Assert.NotNull(assembly.GetManifestResourceStream(page.EmbeddedResourcePath));
     }
+
+    [Fact]
+    public void QbitConfigurationRoundTripsThroughXmlAndUpdateConfiguration()
+    {
+        var config = _context.Config;
+        config.TvPathMappings = [new TvPathMapping { ServerPrefix = @"P:\", ClientPrefix = "/storage/media/P" }];
+        config.TvQbitUrl = "  http://192.168.1.127:8080  ";
+        config.TvQbitApiKey = "  qbt_secret_key  ";
+        config.TvQbitUsername = "admin";
+        config.TvQbitPassword = "pw";
+        config.TvQbitDownloadPath = @"P:\Downloads";
+        config.TvQbitClientPath = "/storage/media/P/Downloads";
+        config.TvQbitSaveMode = "Folders";
+        config.TvQbitMoviePath = @"P:\Movies";
+        config.TvQbitAnimationPath = @"P:\Animation";
+        config.TvQbitSeriesPath = @"P:\Shows";
+        config.TvQbitMovieTemplate = "({year}) {original_title}";
+        config.TvQbitSeriesTemplate = "({year}) {original_title}";
+        config.TvQbitMovieCategory = "movies";
+        config.TvQbitAnimationCategory = "animation";
+        config.TvQbitSeriesCategory = "shows";
+        config.TvQbitAskFolder = true;
+
+        _context.Plugin.UpdateConfiguration(config);
+
+        var serializer = new XmlSerializer(typeof(PluginConfiguration));
+        using var writer = new StringWriter();
+        serializer.Serialize(writer, _context.Plugin.Configuration);
+        using var reader = new StringReader(writer.ToString());
+        var copy = (PluginConfiguration)serializer.Deserialize(reader)!;
+
+        Assert.Equal("http://192.168.1.127:8080", copy.TvQbitUrl);
+        Assert.Equal("qbt_secret_key", copy.TvQbitApiKey);
+        Assert.Equal("admin", copy.TvQbitUsername);
+        Assert.Equal("pw", copy.TvQbitPassword);
+        Assert.Equal(@"P:\Downloads", copy.TvQbitDownloadPath);
+        Assert.Equal("/storage/media/P/Downloads", copy.TvQbitClientPath);
+        Assert.Equal("folders", copy.TvQbitSaveMode);
+        Assert.Equal(@"P:\Movies", copy.TvQbitMoviePath);
+        Assert.Equal(@"P:\Animation", copy.TvQbitAnimationPath);
+        Assert.Equal(@"P:\Shows", copy.TvQbitSeriesPath);
+        Assert.Equal("({year}) {original_title}", copy.TvQbitMovieTemplate);
+        Assert.Equal("({year}) {original_title}", copy.TvQbitSeriesTemplate);
+        Assert.Equal("movies", copy.TvQbitMovieCategory);
+        Assert.Equal("animation", copy.TvQbitAnimationCategory);
+        Assert.Equal("shows", copy.TvQbitSeriesCategory);
+        Assert.True(copy.TvQbitAskFolder);
+        Assert.Equal(@"P:\", Assert.Single(copy.TvPathMappings).ServerPrefix);
+    }
 }

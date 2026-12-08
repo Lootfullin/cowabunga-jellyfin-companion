@@ -148,10 +148,21 @@
   <script>
   (function () {
     'use strict';
-    const page = document.querySelector('#CowabungaCompanionPage');
+    const page = (document.currentScript && document.currentScript.closest ? document.currentScript.closest('#CowabungaCompanionPage') : null) || document.querySelector('#CowabungaCompanionPage');
     const pluginId = '0a281de0-d3c8-43ef-bf2d-5fac17fbb8c6';
     const fields = ['ResolverEnabled','MetadataEnabled','MetadataImagesEnabled','ArtworkEnabled','AllLibraries','CollectionMetadataEnabled','CollectionArtworkEnabled','ReplaceExistingImages'];
+    const submitButton = page.querySelector('#CompanionForm button[type="submit"]');
     let rows = [];
+    let configLoaded = false;
+    let loadingPromise = null;
+    if (submitButton) submitButton.disabled = true;
+    function readProp(obj, key) {
+      if (!obj || typeof obj !== 'object') return undefined;
+      if (Object.prototype.hasOwnProperty.call(obj, key)) return obj[key];
+      const camel = key.charAt(0).toLowerCase() + key.slice(1);
+      if (Object.prototype.hasOwnProperty.call(obj, camel)) return obj[camel];
+      return undefined;
+    }
     function error(value) { page.querySelector('#CompanionError').textContent = value; }
     function request(path, method) { return ApiClient.ajax({type:method || 'GET', url:ApiClient.getUrl('CowabungaCompanion/' + path), dataType:'json'}); }
     function renderLibraries(libraries, config) {
@@ -270,46 +281,64 @@
       page.querySelector(sel).addEventListener('input', updatePreviews);
     });
     async function load() {
-      error('');
-      try {
-        const results = await Promise.all([ApiClient.getPluginConfiguration(pluginId),request('Status')]);
-        const config = results[0], status = results[1];
-        const logo = page.querySelector('#CompanionLogo');
-        logo.onerror = function () { logo.hidden = true; };
-        logo.onload = function () { logo.hidden = false; };
-        logo.src = ApiClient.getUrl('Plugins/' + pluginId + '/' + encodeURIComponent(status.Version) + '/Image');
-        page.querySelector('#CompanionEnabled').checked = config.Enabled === true;
-        fields.forEach(function (field) { page.querySelector('#'+field).checked = config[field] === true; });
-        page.querySelector('#EnableTvApi').checked = config.EnableTvApi !== false;
-        page.querySelector('#TvPathMappings').value = formatMappings(config.TvPathMappings);
-        qbitTextFields.forEach(function (key) {
-          page.querySelector('#' + key).value = config[key] || '';
-        });
-        page.querySelector('#TvQbitSaveMode').value = config.TvQbitSaveMode || 'folders';
-        page.querySelector('#TvQbitAskFolder').checked = config.TvQbitAskFolder === true;
-        syncQbitModeUi();
-        const libs = status.Libraries || [];
-        const movieLocs = [], seriesLocs = [];
-        libs.forEach(function (lib) {
-          const locs = lib.Locations || [];
-          const t = (lib.Type || '').toLowerCase();
-          if (t === 'movies' || t === 'mixed') movieLocs.push.apply(movieLocs, locs);
-          if (t === 'tvshows' || t === 'mixed') seriesLocs.push.apply(seriesLocs, locs);
-        });
-        renderFolderChips('#TvQbitMovieChips', '#TvQbitMoviePath', movieLocs);
-        renderFolderChips('#TvQbitAnimationChips', '#TvQbitAnimationPath', movieLocs);
-        renderFolderChips('#TvQbitSeriesChips', '#TvQbitSeriesPath', seriesLocs);
-        loadTemplateControl('TvQbitMovieTemplate', config.TvQbitMovieTemplate, movieSample, 'Interstellar (2014) [UHD MEL].mkv');
-        loadTemplateControl('TvQbitSeriesTemplate', config.TvQbitSeriesTemplate, seriesSample, 'VisionQuest (2026)\\Season 1\\S01E01.mkv');
-        renderLibraries(libs, config);
-        page.querySelector('#CompanionStatus').textContent = 'Версия ' + status.Version + '. Изображений в очереди: ' + status.PendingImages + '.';
-        page.querySelector('#ImportLegacy').disabled = !(status.LegacyConfigurations || []).length;
-        if ((status.ActiveLegacyPlugins || []).length) error('Загружены прежние плагины: ' + status.ActiveLegacyPlugins.join(', ') + '. Соответствующие модули Companion приостановлены до их удаления и перезапуска Jellyfin.');
-      } catch (_) { error('Не удалось загрузить настройки. Проверьте подключение и права администратора.'); }
+      if (loadingPromise) return loadingPromise;
+      loadingPromise = (async function () {
+        error('');
+        if (!configLoaded && submitButton) submitButton.disabled = true;
+        let config;
+        try {
+          config = await ApiClient.getPluginConfiguration(pluginId);
+          page.querySelector('#CompanionEnabled').checked = readProp(config, 'Enabled') === true;
+          fields.forEach(function (field) { page.querySelector('#'+field).checked = readProp(config, field) === true; });
+          page.querySelector('#EnableTvApi').checked = readProp(config, 'EnableTvApi') !== false;
+          page.querySelector('#TvPathMappings').value = formatMappings(readProp(config, 'TvPathMappings'));
+          qbitTextFields.forEach(function (key) {
+            page.querySelector('#' + key).value = readProp(config, key) || '';
+          });
+          page.querySelector('#TvQbitSaveMode').value = readProp(config, 'TvQbitSaveMode') || 'folders';
+          page.querySelector('#TvQbitAskFolder').checked = readProp(config, 'TvQbitAskFolder') === true;
+          syncQbitModeUi();
+          loadTemplateControl('TvQbitMovieTemplate', readProp(config, 'TvQbitMovieTemplate'), movieSample, 'Interstellar (2014) [UHD MEL].mkv');
+          loadTemplateControl('TvQbitSeriesTemplate', readProp(config, 'TvQbitSeriesTemplate'), seriesSample, 'VisionQuest (2026)\\Season 1\\S01E01.mkv');
+          configLoaded = true;
+          if (submitButton) submitButton.disabled = false;
+        } catch (_) {
+          error('Не удалось загрузить настройки. Проверьте подключение и права администратора.');
+          return;
+        }
+        try {
+          const status = await request('Status');
+          const logo = page.querySelector('#CompanionLogo');
+          logo.onerror = function () { logo.hidden = true; };
+          logo.onload = function () { logo.hidden = false; };
+          logo.src = ApiClient.getUrl('Plugins/' + pluginId + '/' + encodeURIComponent(status.Version) + '/Image');
+          const libs = status.Libraries || [];
+          const movieLocs = [], seriesLocs = [];
+          libs.forEach(function (lib) {
+            const locs = lib.Locations || [];
+            const t = (lib.Type || '').toLowerCase();
+            if (t === 'movies' || t === 'mixed') movieLocs.push.apply(movieLocs, locs);
+            if (t === 'tvshows' || t === 'mixed') seriesLocs.push.apply(seriesLocs, locs);
+          });
+          renderFolderChips('#TvQbitMovieChips', '#TvQbitMoviePath', movieLocs);
+          renderFolderChips('#TvQbitAnimationChips', '#TvQbitAnimationPath', movieLocs);
+          renderFolderChips('#TvQbitSeriesChips', '#TvQbitSeriesPath', seriesLocs);
+          renderLibraries(libs, config);
+          page.querySelector('#CompanionStatus').textContent = 'Версия ' + status.Version + '. Изображений в очереди: ' + status.PendingImages + '.';
+          page.querySelector('#ImportLegacy').disabled = !(status.LegacyConfigurations || []).length;
+          if ((status.ActiveLegacyPlugins || []).length) error('Загружены прежние плагины: ' + status.ActiveLegacyPlugins.join(', ') + '. Соответствующие модули Companion приостановлены до их удаления и перезапуска Jellyfin.');
+        } catch (_) {
+          page.querySelector('#CompanionStatus').textContent = 'Настройки загружены. Статус медиатек временно недоступен.';
+        }
+      })();
+      try { await loadingPromise; } finally { loadingPromise = null; }
     }
     page.addEventListener('pageshow',load);
+    if (window.ApiClient) { load(); }
     page.querySelector('#CompanionForm').addEventListener('submit',async function (event) {
-      event.preventDefault(); Dashboard.showLoadingMsg(); error('');
+      event.preventDefault();
+      if (!configLoaded) { error('Настройки ещё не загружены. Обновите страницу перед сохранением.'); return; }
+      Dashboard.showLoadingMsg(); error('');
       try {
         const tvPathMappings = parseMappings(page.querySelector('#TvPathMappings').value);
         const config = await ApiClient.getPluginConfiguration(pluginId);
@@ -324,10 +353,12 @@
         config.TvQbitMovieTemplate = (page.querySelector('#TvQbitMovieTemplate').value || '').trim();
         config.TvQbitSeriesTemplate = (page.querySelector('#TvQbitSeriesTemplate').value || '').trim();
         config.TvQbitAskFolder = page.querySelector('#TvQbitAskFolder').checked;
-        const ids = new Set(rows.map(function (row) { return row.LibraryId.replace(/-/g,'').toLowerCase(); }));
-        config.Libraries = (config.Libraries || []).filter(function (rule) { return !ids.has(rule.LibraryId.replace(/-/g,'').toLowerCase()); }).concat(rows.map(function (row) {
-          return {LibraryId:row.LibraryId,Resolver:row.controls.Resolver.checked,Metadata:row.controls.Metadata.checked,Artwork:row.controls.Artwork.checked};
-        }));
+        if (rows.length) {
+          const ids = new Set(rows.map(function (row) { return row.LibraryId.replace(/-/g,'').toLowerCase(); }));
+          config.Libraries = (config.Libraries || []).filter(function (rule) { return !ids.has(rule.LibraryId.replace(/-/g,'').toLowerCase()); }).concat(rows.map(function (row) {
+            return {LibraryId:row.LibraryId,Resolver:row.controls.Resolver.checked,Metadata:row.controls.Metadata.checked,Artwork:row.controls.Artwork.checked};
+          }));
+        }
         const result = await ApiClient.updatePluginConfiguration(pluginId,config);
         Dashboard.processPluginConfigurationUpdateResult(result); await load();
       } catch (err) { error(err && err.message && err.message.indexOf('строке') >= 0 ? err.message : 'Не удалось сохранить настройки.'); }

@@ -21,8 +21,9 @@ public sealed class TvArtworkResolver
 
     internal static readonly string[] LogoPreviewPriority =
     [
-        "logo_mid",
         "logo_full",
+        "logo_big",
+        "logo_mid",
         "logo_small",
     ];
 
@@ -55,7 +56,7 @@ public sealed class TvArtworkResolver
             var logo = series is not null ? ResolveLogo(series) : null;
             var fanart = ResolveBackdrop(episode)
                 ?? (series is not null ? ResolveBackdrop(series) : null);
-            var thumb = ResolveJellyfinImageUrl(episode, ImageType.Primary, 720);
+            var thumb = ResolveJellyfinImageUrl(episode, ImageType.Primary, 960, quality: 85);
 
             return new TvArtInfo
             {
@@ -74,44 +75,44 @@ public sealed class TvArtworkResolver
                 Poster = ResolvePoster(seasonItem) ?? (series is not null ? ResolvePoster(series) : null),
                 Logo = ResolveLogo(seasonItem) ?? (series is not null ? ResolveLogo(series) : null),
                 Fanart = ResolveBackdrop(seasonItem) ?? (series is not null ? ResolveBackdrop(series) : null),
-                Thumb = ResolveJellyfinImageUrl(seasonItem, ImageType.Thumb, 720),
+                Thumb = ResolveJellyfinImageUrl(seasonItem, ImageType.Thumb, 960, quality: 85),
             };
         }
 
         if (item is MusicAlbum albumItem)
         {
-            var primary = ResolveJellyfinImageUrl(albumItem, ImageType.Primary, 480);
+            var primary = ResolveJellyfinImageUrl(albumItem, ImageType.Primary, 600, quality: 88);
             return new TvArtInfo
             {
                 Poster = primary,
-                Logo = ResolveJellyfinImageUrl(albumItem, ImageType.Logo, 600),
+                Logo = ResolveJellyfinImageUrl(albumItem, ImageType.Logo, 1600),
                 Fanart = ResolveBackdrop(albumItem),
-                Thumb = ResolveJellyfinImageUrl(albumItem, ImageType.Thumb, 480) ?? primary,
+                Thumb = ResolveJellyfinImageUrl(albumItem, ImageType.Thumb, 600, quality: 88) ?? primary,
             };
         }
 
         if (item is MusicArtist artistItem)
         {
-            var primary = ResolveJellyfinImageUrl(artistItem, ImageType.Primary, 480);
+            var primary = ResolveJellyfinImageUrl(artistItem, ImageType.Primary, 600, quality: 88);
             return new TvArtInfo
             {
                 Poster = primary,
-                Logo = ResolveJellyfinImageUrl(artistItem, ImageType.Logo, 600),
+                Logo = ResolveJellyfinImageUrl(artistItem, ImageType.Logo, 1600),
                 Fanart = ResolveBackdrop(artistItem),
-                Thumb = ResolveJellyfinImageUrl(artistItem, ImageType.Thumb, 480) ?? primary,
+                Thumb = ResolveJellyfinImageUrl(artistItem, ImageType.Thumb, 600, quality: 88) ?? primary,
             };
         }
 
         if (item is Audio audioItem)
         {
             var album = parentAlbum ?? ResolveParentAlbum(audioItem);
-            var primary = ResolveJellyfinImageUrl(audioItem, ImageType.Primary, 480)
-                ?? (album is not null ? ResolveJellyfinImageUrl(album, ImageType.Primary, 480) : null);
+            var primary = ResolveJellyfinImageUrl(audioItem, ImageType.Primary, 600, quality: 88)
+                ?? (album is not null ? ResolveJellyfinImageUrl(album, ImageType.Primary, 600, quality: 88) : null);
             return new TvArtInfo
             {
                 Poster = primary,
-                Logo = ResolveJellyfinImageUrl(audioItem, ImageType.Logo, 600)
-                    ?? (album is not null ? ResolveJellyfinImageUrl(album, ImageType.Logo, 600) : null),
+                Logo = ResolveJellyfinImageUrl(audioItem, ImageType.Logo, 1600)
+                    ?? (album is not null ? ResolveJellyfinImageUrl(album, ImageType.Logo, 1600) : null),
                 Fanart = ResolveBackdrop(audioItem)
                     ?? (album is not null ? ResolveBackdrop(album) : null),
                 Thumb = primary,
@@ -120,13 +121,13 @@ public sealed class TvArtworkResolver
 
         if (item is Playlist playlistItem)
         {
-            var primary = ResolveJellyfinImageUrl(playlistItem, ImageType.Primary, 480);
+            var primary = ResolveJellyfinImageUrl(playlistItem, ImageType.Primary, 600, quality: 88);
             return new TvArtInfo
             {
                 Poster = primary,
-                Logo = ResolveJellyfinImageUrl(playlistItem, ImageType.Logo, 600),
+                Logo = ResolveJellyfinImageUrl(playlistItem, ImageType.Logo, 1600),
                 Fanart = ResolveBackdrop(playlistItem),
-                Thumb = ResolveJellyfinImageUrl(playlistItem, ImageType.Thumb, 480) ?? primary,
+                Thumb = ResolveJellyfinImageUrl(playlistItem, ImageType.Thumb, 600, quality: 88) ?? primary,
             };
         }
 
@@ -135,7 +136,7 @@ public sealed class TvArtworkResolver
             Poster = ResolvePoster(item),
             Logo = ResolveLogo(item),
             Fanart = ResolveBackdrop(item),
-            Thumb = ResolveJellyfinImageUrl(item, ImageType.Thumb, 720),
+            Thumb = ResolveJellyfinImageUrl(item, ImageType.Thumb, 960, quality: 85),
         };
     }
 
@@ -143,19 +144,19 @@ public sealed class TvArtworkResolver
     {
         if (item is MusicAlbum or MusicArtist)
         {
-            return ResolveJellyfinImageUrl(item, ImageType.Primary, 480);
+            return ResolveJellyfinImageUrl(item, ImageType.Primary, 600, quality: 88);
         }
 
         if (item is Audio audio)
         {
-            var own = ResolveJellyfinImageUrl(audio, ImageType.Primary, 480);
+            var own = ResolveJellyfinImageUrl(audio, ImageType.Primary, 600, quality: 88);
             if (own is not null)
             {
                 return own;
             }
 
             var album = ResolveParentAlbum(audio);
-            return album is not null ? ResolveJellyfinImageUrl(album, ImageType.Primary, 480) : null;
+            return album is not null ? ResolveJellyfinImageUrl(album, ImageType.Primary, 600, quality: 88) : null;
         }
 
         var cloud = ResolveCloudWebp(item, isLogo: false);
@@ -164,7 +165,7 @@ public sealed class TvArtworkResolver
             return cloud;
         }
 
-        return ResolveJellyfinImageUrl(item, ImageType.Primary, 480);
+        return ResolveJellyfinImageUrl(item, ImageType.Primary, 800, quality: 88);
     }
 
     public string? ResolveLogo(BaseItem item)
@@ -175,14 +176,14 @@ public sealed class TvArtworkResolver
             return cloud;
         }
 
-        return ResolveJellyfinImageUrl(item, ImageType.Logo, 600);
+        return ResolveJellyfinImageUrl(item, ImageType.Logo, 1600);
     }
 
     public string? ResolveBackdrop(BaseItem item) =>
-        ResolveJellyfinBackdropUrl(item, 1920);
+        ResolveJellyfinBackdropUrl(item, 1920, quality: 85);
 
     public string? ResolvePortrait(Person? person) =>
-        person is null ? null : ResolveJellyfinImageUrl(person, ImageType.Primary, 300);
+        person is null ? null : ResolveJellyfinImageUrl(person, ImageType.Primary, 300, quality: 85);
 
     private string? ResolveCloudWebp(BaseItem item, bool isLogo)
     {
@@ -222,7 +223,7 @@ public sealed class TvArtworkResolver
         return null;
     }
 
-    private string? ResolveJellyfinImageUrl(BaseItem item, ImageType imageType, int maxWidth)
+    private string? ResolveJellyfinImageUrl(BaseItem item, ImageType imageType, int maxWidth, int quality = 85)
     {
         if (item.Id == Guid.Empty)
         {
@@ -246,12 +247,12 @@ public sealed class TvArtworkResolver
         var tag = GetCacheTag(item, info);
         var formatParams = imageType == ImageType.Logo
             ? $"format=Webp&maxWidth={maxWidth}"
-            : $"format=Jpg&quality=82&maxWidth={maxWidth}";
+            : $"format=Jpg&quality={quality}&maxWidth={maxWidth}";
         var url = $"/Items/{item.Id:N}/Images/{segment}?{formatParams}";
         return string.IsNullOrEmpty(tag) ? url : $"{url}&tag={Uri.EscapeDataString(tag)}";
     }
 
-    private string? ResolveJellyfinBackdropUrl(BaseItem item, int maxWidth)
+    private string? ResolveJellyfinBackdropUrl(BaseItem item, int maxWidth, int quality = 85)
     {
         if (item.Id == Guid.Empty)
         {
@@ -265,7 +266,7 @@ public sealed class TvArtworkResolver
         }
 
         var tag = GetCacheTag(item, info);
-        var url = $"/Items/{item.Id:N}/Images/Backdrop/0?format=Jpg&quality=82&maxWidth={maxWidth}";
+        var url = $"/Items/{item.Id:N}/Images/Backdrop/0?format=Jpg&quality={quality}&maxWidth={maxWidth}";
         return string.IsNullOrEmpty(tag) ? url : $"{url}&tag={Uri.EscapeDataString(tag)}";
     }
 

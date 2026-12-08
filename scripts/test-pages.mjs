@@ -14,3 +14,17 @@ const normalizeId = value => value.replace(/-/g, '').toLowerCase();
 assert.equal(normalizeId('ABCDEF12-1234-5678-9ABC-DEF012345678'), normalizeId('abcdef12123456789abcdef012345678'));
 const resolver = fs.readFileSync(new URL('Resolver.html', directory), 'utf8');
 assert(!resolver.includes('config.Enabled'), 'Resolver page must not toggle the entire plugin');
+const companion = fs.readFileSync(new URL('Companion.html', directory), 'utf8');
+assert(companion.includes('if (!configLoaded)'), 'Companion page must block saving before config finishes loading');
+assert(!companion.includes('Promise.all([ApiClient.getPluginConfiguration'), 'Companion page must load config independently from Status');
+for (const qbitKey of [
+  'TvQbitUrl', 'TvQbitApiKey', 'TvQbitUsername', 'TvQbitPassword',
+  'TvQbitDownloadPath', 'TvQbitClientPath', 'TvQbitSaveMode',
+  'TvQbitMoviePath', 'TvQbitAnimationPath', 'TvQbitSeriesPath',
+  'TvQbitMovieTemplate', 'TvQbitSeriesTemplate',
+  'TvQbitMovieCategory', 'TvQbitAnimationCategory', 'TvQbitSeriesCategory',
+  'TvQbitAskFolder',
+]) {
+  assert(companion.includes(qbitKey), `Companion page must preserve ${qbitKey}`);
+}
+console.log('PASS: Companion qBittorrent config load/save guards');
