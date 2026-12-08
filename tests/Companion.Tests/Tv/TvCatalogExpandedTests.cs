@@ -673,7 +673,7 @@ public sealed class TvCatalogExpandedTests
         var adminOk = Assert.IsType<OkObjectResult>((await adminController.GetDiagnostics()).Result);
         var adminDiag = Assert.IsType<TvDiagnosticsResponse>(adminOk.Value);
         Assert.Equal(1, adminDiag.ApiVersion);
-        Assert.Equal("1.5.3", adminDiag.CompanionVersion);
+        Assert.Equal("1.5.4", adminDiag.CompanionVersion);
         Assert.Equal("srv-99999", adminDiag.ServerId);
         Assert.Equal("Admin", adminDiag.UserName);
         Assert.True(adminDiag.IsAdministrator);
@@ -1275,5 +1275,73 @@ public sealed class TvCatalogExpandedTests
         var card = service.GetCard(user, movie.Id)!;
         Assert.Equal(longOverview, card.Plot);
         Assert.Equal(["Приключения", "Фэнтези", "Мультфильм", "Боевик", "Драма"], card.Genres);
+    }
+
+    [Fact]
+    public void YearSortOrdersByFullPremiereDateChronologicallyWithinSameYear()
+    {
+        using var context = new CompanionTestContext();
+        var user = CreateUser();
+        var (service, _, _, _, _, eventHub, _) = CreateHarness(context, user);
+        using var _hub = eventHub;
+
+        var febMovie = new Movie { Id = Guid.NewGuid(), Name = "Zebra", ProductionYear = 2024, PremiereDate = new DateTime(2024, 2, 15, 0, 0, 0, DateTimeKind.Utc) };
+        var novMovie = new Movie { Id = Guid.NewGuid(), Name = "Alpha", ProductionYear = 2024, PremiereDate = new DateTime(2024, 11, 20, 0, 0, 0, DateTimeKind.Utc) };
+        var yearOnly = new Movie { Id = Guid.NewGuid(), Name = "Middle", ProductionYear = 2023 };
+        var undated = new Movie { Id = Guid.NewGuid(), Name = "No Date" };
+
+        context.Manager.Setup(m => m.GetItemList(It.Is<InternalItemsQuery>(q => q.IncludeItemTypes.Contains(BaseItemKind.Movie))))
+            .Returns([novMovie, undated, febMovie, yearOnly]);
+
+        var asc = service.GetCatalog(user, "movies", sort: "year_asc")!;
+        Assert.Equal(["Middle", "Zebra", "Alpha", "No Date"], asc.Items.Select(i => i.Title).ToArray());
+
+        var desc = service.GetCatalog(user, "movies", sort: "year_desc")!;
+        Assert.Equal(["Alpha", "Zebra", "Middle", "No Date"], desc.Items.Select(i => i.Title).ToArray());
+
+        var yearAlias = service.GetCatalog(user, "movies", sort: "year")!;
+        Assert.Equal(["Alpha", "Zebra", "Middle", "No Date"], yearAlias.Items.Select(i => i.Title).ToArray());
+    }
+
+    [Fact]
+    public void CatalogLimitZeroReturnsFullLibraryUpTo10000AndCachesTechnicalInfoAcrossSorts()
+    {
+        using var context = new CompanionTestContext();
+        var user = CreateUser();
+        var (service, _, _, mediaSources, _, eventHub, _) = CreateHarness(context, user);
+        using var _hub = eventHub;
+
+        var movies = Enumerable.Range(1, 250)
+            .Select(i => new Movie
+            {
+                Id = Guid.NewGuid(),
+                Name = $"Movie {i:D3}",
+                ProductionYear = 2000 + (i % 25),
+                DateLastSaved = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+            })
+            .Cast<BaseItem>()
+            .ToList();
+
+        var streamCalls = 0;
+        mediaSources.Setup(m => m.GetMediaStreams(It.IsAny<Guid>()))
+            .Returns(() =>
+            {
+                streamCalls++;
+                return [];
+            });
+
+        context.Manager.Setup(m => m.GetItemList(It.Is<InternalItemsQuery>(q => q.IncludeItemTypes.Contains(BaseItemKind.Movie))))
+            .Returns(movies);
+
+        var fullAsc = service.GetCatalog(user, "movies", limit: 0, sort: "year_asc")!;
+        Assert.Equal(250, fullAsc.Total);
+        Assert.Equal(250, fullAsc.Items.Count);
+        Assert.Equal(10000, fullAsc.Limit);
+        Assert.Equal(250, streamCalls);
+
+        // Different sort reuses cached TvTechnicalInfo without calling GetMediaStreams again
+        var fullDesc = service.GetCatalog(user, "movies", limit: 0, sort: "year_desc")!;
+        Assert.Equal(250, fullDesc.Items.Count);
+        Assert.Equal(250, streamCalls);
     }
 }

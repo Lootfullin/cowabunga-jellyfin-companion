@@ -48,6 +48,7 @@ public sealed partial class TvCatalogService : IDisposable
     private int _disposed;
     private readonly ConcurrentDictionary<Guid, long> _userVersions = new();
     private readonly ConcurrentDictionary<string, CacheSlot> _cache = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<Guid, (long SavedTicks, TvTechnicalInfo? Info)> _technicalCache = new();
 
     private static readonly string[] NetworkSchemes =
     [
@@ -121,6 +122,7 @@ public sealed partial class TvCatalogService : IDisposable
         _userDataManager.UserDataSaved -= OnUserDataSaved;
         _artworkIndex.IndexUpdated -= OnArtworkIndexUpdated;
         _cache.Clear();
+        _technicalCache.Clear();
     }
 
     internal void InvalidateCache(Guid? userId = null)
@@ -147,6 +149,7 @@ public sealed partial class TvCatalogService : IDisposable
         {
             Interlocked.Increment(ref _globalVersion);
             _cache.Clear();
+            _technicalCache.Clear();
         }
     }
 
@@ -883,7 +886,7 @@ public sealed partial class TvCatalogService : IDisposable
     {
         var normalizedKind = (kind ?? string.Empty).Trim().ToLowerInvariant();
         var safeOffset = Math.Max(0, offset);
-        var safeLimit = Math.Clamp(limit, 1, 200);
+        var safeLimit = limit <= 0 ? 10000 : Math.Clamp(limit, 1, 10000);
         var normalizedSort = (sort ?? "recent").Trim().ToLowerInvariant();
 
         if (normalizedSort == "random")
@@ -2064,8 +2067,32 @@ public sealed partial class TvCatalogService : IDisposable
             return null;
         }
 
-        var resolvedStreams = streams ?? GetMediaStreamsSafe(item);
-        return ExtractTechnicalFromStreams(item, resolvedStreams);
+        if (streams is not null)
+        {
+            return ExtractTechnicalFromStreams(item, streams);
+        }
+
+        var savedTicks = item.DateLastSaved.Ticks;
+        if (item.Id != Guid.Empty
+            && _technicalCache.TryGetValue(item.Id, out var cached)
+            && cached.SavedTicks == savedTicks)
+        {
+            return cached.Info;
+        }
+
+        var resolvedStreams = GetMediaStreamsSafe(item);
+        var computed = ExtractTechnicalFromStreams(item, resolvedStreams);
+        if (item.Id != Guid.Empty)
+        {
+            if (_technicalCache.Count >= 16384)
+            {
+                _technicalCache.Clear();
+            }
+
+            _technicalCache[item.Id] = (savedTicks, computed);
+        }
+
+        return computed;
     }
 
     public static TvTechnicalInfo ExtractTechnicalFromStreams(
@@ -3964,10 +3991,10 @@ public sealed partial class TvCatalogService : IDisposable
                 .OrderByDescending(item => item.Name, StringComparer.OrdinalIgnoreCase)
                 .ThenByDescending(item => item.ProductionYear ?? 0),
             "year" or "year_desc" => items
-                .OrderByDescending(item => item.ProductionYear ?? item.PremiereDate?.Year ?? 0)
+                .OrderByDescending(GetReleaseDateDescSortKey)
                 .ThenBy(item => item.Name, StringComparer.OrdinalIgnoreCase),
             "year_asc" => items
-                .OrderBy(item => item.ProductionYear ?? item.PremiereDate?.Year ?? int.MaxValue)
+                .OrderBy(GetReleaseDateAscSortKey)
                 .ThenBy(item => item.Name, StringComparer.OrdinalIgnoreCase),
             "rating" => items
                 .OrderByDescending(item => item.CommunityRating ?? -1f)
@@ -3986,6 +4013,30 @@ public sealed partial class TvCatalogService : IDisposable
                 .OrderByDescending(item => item.DateCreated)
                 .ThenBy(item => item.Name, StringComparer.OrdinalIgnoreCase),
         };
+    }
+
+    private static DateTime GetReleaseDateAscSortKey(BaseItem item)
+    {
+        if (item.PremiereDate is DateTime premiere)
+        {
+            return premiere;
+        }
+
+        return item.ProductionYear is int year and >= 1 and <= 9999
+            ? new DateTime(year, 1, 1, 0, 0, 0, DateTimeKind.Utc)
+            : DateTime.MaxValue;
+    }
+
+    private static DateTime GetReleaseDateDescSortKey(BaseItem item)
+    {
+        if (item.PremiereDate is DateTime premiere)
+        {
+            return premiere;
+        }
+
+        return item.ProductionYear is int year and >= 1 and <= 9999
+            ? new DateTime(year, 12, 31, 23, 59, 59, DateTimeKind.Utc)
+            : DateTime.MinValue;
     }
 
     private static string GetArtistSortKey(BaseItem item) => item switch
