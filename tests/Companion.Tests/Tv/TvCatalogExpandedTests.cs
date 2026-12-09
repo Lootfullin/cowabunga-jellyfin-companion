@@ -1497,6 +1497,7 @@ public sealed class TvCatalogExpandedTests
 
         userData.Setup(u => u.GetUserData(user, movie)).Returns(new UserItemData
         {
+            Key = movieId.ToString("N"),
             Played = true,
             PlayCount = 3,
             LastPlayedDate = new DateTime(2026, 3, 1, 20, 15, 0, DateTimeKind.Utc),
