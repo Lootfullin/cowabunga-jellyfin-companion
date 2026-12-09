@@ -1975,6 +1975,7 @@ public sealed class TvCatalogExpandedTests
             Type = MediaStreamType.Video,
             Width = 3840,
             Height = 2160,
+            ColorSpace = "bt2020nc",
             ColorTransfer = "smpte2084",
             ColorPrimaries = "bt2020",
             DvProfile = 8,
