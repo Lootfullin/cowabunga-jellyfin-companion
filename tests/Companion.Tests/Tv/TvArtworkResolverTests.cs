@@ -109,8 +109,8 @@ public sealed class TvArtworkResolverTests
         var resolver = new TvArtworkResolver(index, imageProcessor.Object, context.Manager.Object);
         var art = resolver.Resolve(movie);
 
-        Assert.Equal("https://artwork.lootfullin.netcraze.pro/Media/_Previews/11/h/poster_big.webp", art.Poster);
-        Assert.Equal("https://artwork.lootfullin.netcraze.pro/Media/_Previews/22/h/logo_full.webp", art.Logo);
+        Assert.Equal("https://artwork.cowabunga.cc/Media/_Previews/11/h/poster_big.webp", art.Poster);
+        Assert.Equal("https://artwork.cowabunga.cc/Media/_Previews/22/h/logo_full.webp", art.Logo);
         Assert.Equal($"/Items/{movie.Id:N}/Images/Backdrop/0?format=Jpg&quality=85&maxWidth=1920&tag=tag123", art.Fanart);
     }
 
@@ -140,19 +140,19 @@ public sealed class TvArtworkResolverTests
 
         var index = await BuildIndexAsync(context, [movie], [posterFile]);
         var resolver = new TvArtworkResolver(index, null, context.Manager.Object);
-        Assert.Equal("https://artwork.lootfullin.netcraze.pro/Media/_Previews/33/h/poster_full.webp", resolver.ResolvePoster(movie));
+        Assert.Equal("https://artwork.cowabunga.cc/Media/_Previews/33/h/poster_full.webp", resolver.ResolvePoster(movie));
 
         // The index keeps its own deserialized manifest, so rebuild it for every degraded variant set.
         posterFile.Previews.Remove("poster_full");
         index = await BuildIndexAsync(context, [movie], [posterFile], revision: new string('b', 64));
         resolver = new TvArtworkResolver(index, null, context.Manager.Object);
-        Assert.Equal("https://artwork.lootfullin.netcraze.pro/Media/_Previews/33/h/poster_mid.webp", resolver.ResolvePoster(movie));
+        Assert.Equal("https://artwork.cowabunga.cc/Media/_Previews/33/h/poster_mid.webp", resolver.ResolvePoster(movie));
 
         posterFile.Previews.Remove("poster_mid");
         posterFile.Previews["poster_small"] = Preview("_Previews/33/h/poster_small.webp");
         index = await BuildIndexAsync(context, [movie], [posterFile], revision: new string('c', 64));
         resolver = new TvArtworkResolver(index, null, context.Manager.Object);
-        Assert.Equal("https://artwork.lootfullin.netcraze.pro/Media/_Previews/33/h/poster_small.webp", resolver.ResolvePoster(movie));
+        Assert.Equal("https://artwork.cowabunga.cc/Media/_Previews/33/h/poster_small.webp", resolver.ResolvePoster(movie));
     }
 
     [Fact]
@@ -249,17 +249,17 @@ public sealed class TvArtworkResolverTests
         var resolver = new TvArtworkResolver(index, null, context.Manager.Object);
 
         var collectionArt = resolver.Resolve(collection);
-        Assert.Equal("https://artwork.lootfullin.netcraze.pro/Media/_Previews/44/h/poster_big.webp", collectionArt.Poster);
+        Assert.Equal("https://artwork.cowabunga.cc/Media/_Previews/44/h/poster_big.webp", collectionArt.Poster);
         Assert.Equal($"/Items/{collection.Id:N}/Images/Backdrop/0?format=Jpg&quality=85&maxWidth=1920", collectionArt.Fanart);
 
         var seasonArt = resolver.Resolve(season, parentSeries: series);
         Assert.Equal($"/Items/{series.Id:N}/Images/Primary?format=Jpg&quality=88&maxWidth=800", seasonArt.Poster);
-        Assert.Equal("https://artwork.lootfullin.netcraze.pro/Media/_Previews/55/h/logo_full.webp", seasonArt.Logo);
+        Assert.Equal("https://artwork.cowabunga.cc/Media/_Previews/55/h/logo_full.webp", seasonArt.Logo);
 
         var episodeArt = resolver.Resolve(episode);
         Assert.Equal($"/Items/{episode.Id:N}/Images/Primary?format=Jpg&quality=85&maxWidth=960", episodeArt.Thumb);
         Assert.Equal($"/Items/{series.Id:N}/Images/Primary?format=Jpg&quality=88&maxWidth=800", episodeArt.Poster);
-        Assert.Equal("https://artwork.lootfullin.netcraze.pro/Media/_Previews/55/h/logo_full.webp", episodeArt.Logo);
+        Assert.Equal("https://artwork.cowabunga.cc/Media/_Previews/55/h/logo_full.webp", episodeArt.Logo);
         Assert.Equal($"/Items/{series.Id:N}/Images/Backdrop/0?format=Jpg&quality=85&maxWidth=1920", episodeArt.Fanart);
 
         Assert.Equal($"/Items/{person.Id:N}/Images/Primary?format=Jpg&quality=85&maxWidth=300", resolver.ResolvePortrait(person));

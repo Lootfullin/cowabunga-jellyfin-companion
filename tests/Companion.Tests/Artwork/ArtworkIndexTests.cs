@@ -63,7 +63,7 @@ public sealed class ArtworkIndexTests
         var result = index.GetArtworkUri("Shows/Sherlock/Season 01/poster.jpg");
 
         Assert.Equal(
-            "https://artwork.lootfullin.netcraze.pro/Media/Shows/Sherlock/Season%2001/poster.jpg",
+            "https://artwork.cowabunga.cc/Media/Shows/Sherlock/Season%2001/poster.jpg",
             result.AbsoluteUri);
     }
 

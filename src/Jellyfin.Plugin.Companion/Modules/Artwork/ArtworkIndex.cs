@@ -28,7 +28,7 @@ public sealed partial class ArtworkIndex
     private const string MediaPath = "Media";
 
     internal static readonly Uri ServiceBaseUri = new(
-        "https://artwork.lootfullin.netcraze.pro/",
+        "https://artwork.cowabunga.cc/",
         UriKind.Absolute);
 
     private static readonly JsonSerializerOptions JsonOptions = new()
