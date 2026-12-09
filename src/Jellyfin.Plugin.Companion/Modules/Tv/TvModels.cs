@@ -435,6 +435,50 @@ public class TvSummaryItem
     [JsonPropertyName("imdb_id")]
     public string? ImdbId { get; set; }
 
+    [JsonPropertyName("tvdb_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? TvdbId { get; set; }
+
+    [JsonPropertyName("premiered")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Premiered { get; set; }
+
+    [JsonPropertyName("date_added")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? DateAdded { get; set; }
+
+    [JsonPropertyName("last_played")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? LastPlayed { get; set; }
+
+    [JsonPropertyName("play_count")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? PlayCount { get; set; }
+
+    [JsonPropertyName("mpaa")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Mpaa { get; set; }
+
+    [JsonPropertyName("studios")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? Studios { get; set; }
+
+    [JsonPropertyName("countries")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? Countries { get; set; }
+
+    [JsonPropertyName("tagline")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Tagline { get; set; }
+
+    [JsonPropertyName("sort_title")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SortTitle { get; set; }
+
+    [JsonPropertyName("item_ids")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? ItemIds { get; set; }
+
     [JsonPropertyName("art")]
     public TvArtInfo Art { get; set; } = new();
 
@@ -552,9 +596,6 @@ public sealed class TvSeasonSummary
 
 public sealed class TvCardResponse : TvSummaryItem
 {
-    [JsonPropertyName("tagline")]
-    public string? Tagline { get; set; }
-
     [JsonPropertyName("ratings")]
     public Dictionary<string, double> Ratings { get; set; } = new(StringComparer.Ordinal);
 
@@ -586,14 +627,6 @@ public sealed class TvCardResponse : TvSummaryItem
     [JsonPropertyName("albums")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<TvSummaryItem>? Albums { get; set; }
-
-    [JsonPropertyName("countries")]
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public IReadOnlyList<string>? Countries { get; set; }
-
-    [JsonPropertyName("studios")]
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public IReadOnlyList<string>? Studios { get; set; }
 
     [JsonPropertyName("composers")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

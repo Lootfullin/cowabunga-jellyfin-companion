@@ -673,7 +673,7 @@ public sealed class TvCatalogExpandedTests
         var adminOk = Assert.IsType<OkObjectResult>((await adminController.GetDiagnostics()).Result);
         var adminDiag = Assert.IsType<TvDiagnosticsResponse>(adminOk.Value);
         Assert.Equal(1, adminDiag.ApiVersion);
-        Assert.Equal("1.5.6", adminDiag.CompanionVersion);
+        Assert.Equal("1.5.7", adminDiag.CompanionVersion);
         Assert.Equal("srv-99999", adminDiag.ServerId);
         Assert.Equal("Admin", adminDiag.UserName);
         Assert.True(adminDiag.IsAdministrator);
@@ -1235,7 +1235,7 @@ public sealed class TvCatalogExpandedTests
     }
 
     [Fact]
-    public void SummaryItemsIncludeTruncatedPlotAndTopThreeGenresWhileCardKeepsFullOverview()
+    public void SummaryItemsIncludeTruncatedPlotAndFullGenresWhileCardKeepsFullOverview()
     {
         using var context = new CompanionTestContext();
         var user = CreateUser();
@@ -1264,12 +1264,12 @@ public sealed class TvCatalogExpandedTests
         Assert.NotNull(summary.Plot);
         Assert.EndsWith("…", summary.Plot);
         Assert.True(summary.Plot!.Length <= 301);
-        Assert.Equal(["Приключения", "Фэнтези", "Мультфильм"], summary.Genres);
+        Assert.Equal(["Приключения", "Фэнтези", "Мультфильм", "Боевик", "Драма"], summary.Genres);
 
         var catalog = service.GetCatalog(user, "movies", sort: "year_asc")!;
         var catItem = Assert.Single(catalog.Items);
         Assert.Equal(summary.Plot, catItem.Plot);
-        Assert.Equal(["Приключения", "Фэнтези", "Мультфильм"], catItem.Genres);
+        Assert.Equal(["Приключения", "Фэнтези", "Мультфильм", "Боевик", "Драма"], catItem.Genres);
 
         // Card keeps FULL untruncated overview and ALL genres
         var card = service.GetCard(user, movie.Id)!;
@@ -1466,5 +1466,98 @@ public sealed class TvCatalogExpandedTests
 
         var kidResult = Assert.IsType<ObjectResult>(await kidController.StreamQbitFile(validVideo));
         Assert.Equal(StatusCodes.Status403Forbidden, kidResult.StatusCode);
+    }
+
+    [Fact]
+    public async Task SummaryExposesSyncMetadataBoxSetItemIdsAndOptionalTrackPlayback()
+    {
+        using var context = new CompanionTestContext();
+        var user = CreateUser();
+        var (service, controller, userData, _, _, eventHub, _) = CreateHarness(context, user);
+        using var _hub = eventHub;
+
+        var movieId = Guid.NewGuid();
+        var movie = new Movie
+        {
+            Id = movieId,
+            Name = "Интерстеллар",
+            ForcedSortName = "interstellar",
+            ProductionYear = 2014,
+            PremiereDate = new DateTime(2014, 11, 5, 0, 0, 0, DateTimeKind.Utc),
+            DateCreated = new DateTime(2026, 2, 10, 14, 30, 0, DateTimeKind.Utc),
+            OfficialRating = "12+",
+            Studios = ["Syncopy", "Paramount Pictures"],
+            ProductionLocations = ["USA", "UK"],
+            Tagline = "Следующий шаг человечества станет величайшим.",
+            Genres = ["Фантастика", "Драма", "Приключения", "Триллер"],
+        };
+        movie.SetProviderId(MetadataProvider.Tmdb, "157336");
+        movie.SetProviderId(MetadataProvider.Imdb, "tt0816692");
+        movie.SetProviderId(MetadataProvider.Tvdb, "999111");
+
+        userData.Setup(u => u.GetUserData(user, movie)).Returns(new UserItemData
+        {
+            Played = true,
+            PlayCount = 3,
+            LastPlayedDate = new DateTime(2026, 3, 1, 20, 15, 0, DateTimeKind.Utc),
+        });
+
+        var boxSet = new BoxSet
+        {
+            Id = Guid.NewGuid(),
+            Name = "Кристофер Нолан (Коллекция)",
+            LinkedChildren = [new LinkedChild { ItemId = movieId }],
+        };
+
+        var track = new Audio
+        {
+            Id = Guid.NewGuid(),
+            Name = "Cornfield Chase",
+            Album = "Interstellar OST",
+            Artists = ["Hans Zimmer"],
+            IndexNumber = 2,
+            ParentIndexNumber = 1,
+            RunTimeTicks = TimeSpan.FromSeconds(126).Ticks,
+            Path = "/music/cornfield.flac",
+        };
+
+        context.Manager.Setup(m => m.GetItemList(It.Is<InternalItemsQuery>(q => q.IncludeItemTypes.Contains(BaseItemKind.Movie))))
+            .Returns([movie]);
+        context.Manager.Setup(m => m.GetItemList(It.Is<InternalItemsQuery>(q => q.IncludeItemTypes.Contains(BaseItemKind.BoxSet))))
+            .Returns([boxSet]);
+        context.Manager.Setup(m => m.GetItemList(It.Is<InternalItemsQuery>(q => q.IncludeItemTypes.Contains(BaseItemKind.Audio))))
+            .Returns([track]);
+
+        var movieItem = Assert.Single(service.GetCatalog(user, "movies")!.Items);
+        Assert.Equal("2014-11-05", movieItem.Premiered);
+        Assert.Equal("2026-02-10 14:30:00", movieItem.DateAdded);
+        Assert.Equal("2026-03-01 20:15:00", movieItem.LastPlayed);
+        Assert.Equal(3, movieItem.PlayCount);
+        Assert.Equal("12+", movieItem.Mpaa);
+        Assert.Equal(["Syncopy", "Paramount Pictures"], movieItem.Studios);
+        Assert.Equal(["USA", "UK"], movieItem.Countries);
+        Assert.Equal("Следующий шаг человечества станет величайшим.", movieItem.Tagline);
+        Assert.Equal("interstellar", movieItem.SortTitle);
+        Assert.Equal("999111", movieItem.TvdbId);
+        Assert.Equal(["Фантастика", "Драма", "Приключения", "Триллер"], movieItem.Genres);
+
+        // Verify JSON serialization succeeds cleanly on both TvSummaryItem and TvCardResponse (no duplicate props)
+        context.Manager.Setup(m => m.GetItemById(movieId)).Returns(movie);
+        var cardJson = JsonSerializer.Serialize(service.GetCard(user, movieId));
+        Assert.Contains("\"premiered\":\"2014-11-05\"", cardJson);
+        Assert.Contains("\"tvdb_id\":\"999111\"", cardJson);
+
+        var collectionItem = Assert.Single(service.GetCatalog(user, "collections")!.Items);
+        Assert.Equal([movieId.ToString("N")], collectionItem.ItemIds);
+        Assert.Equal(1, collectionItem.ItemCount);
+
+        // Tracks catalog includes playback by default, and omits playback when include_playback=false
+        var tracksWithPlayback = Assert.IsType<OkObjectResult>((await controller.GetCatalog("tracks")).Result);
+        var trackWithPlayback = Assert.Single(Assert.IsType<TvCatalogResponse>(tracksWithPlayback.Value).Items);
+        Assert.NotNull(trackWithPlayback.Playback);
+
+        var tracksNoPlayback = Assert.IsType<OkObjectResult>((await controller.GetCatalog("tracks", includePlayback: false)).Result);
+        var trackNoPlayback = Assert.Single(Assert.IsType<TvCatalogResponse>(tracksNoPlayback.Value).Items);
+        Assert.Null(trackNoPlayback.Playback);
     }
 }

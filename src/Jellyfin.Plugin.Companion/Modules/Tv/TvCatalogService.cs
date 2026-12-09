@@ -1065,7 +1065,8 @@ public sealed partial class TvCatalogService : IDisposable
         string? country = null,
         string? person = null,
         double? minRating = null,
-        string? media = null)
+        string? media = null,
+        bool includePlayback = true)
     {
         var normalizedKind = (kind ?? string.Empty).Trim().ToLowerInvariant();
         var safeOffset = Math.Max(0, offset);
@@ -1074,17 +1075,17 @@ public sealed partial class TvCatalogService : IDisposable
 
         if (normalizedSort == "random")
         {
-            return GetCatalogCore(user, normalizedKind, safeOffset, safeLimit, normalizedSort, genre, year, unwatched, favorite, studio, country, person, minRating, media);
+            return GetCatalogCore(user, normalizedKind, safeOffset, safeLimit, normalizedSort, genre, year, unwatched, favorite, studio, country, person, minRating, media, includePlayback);
         }
 
         var cacheKey = string.Create(
             CultureInfo.InvariantCulture,
-            $"cat:{user.Id:N}:{normalizedKind}:{safeOffset}:{safeLimit}:{normalizedSort}:{genre?.Trim().ToLowerInvariant()}:{year}:{unwatched}:{favorite}:{studio?.Trim().ToLowerInvariant()}:{country?.Trim().ToLowerInvariant()}:{person?.Trim().ToLowerInvariant()}:{minRating}:{media?.Trim().ToLowerInvariant()}");
+            $"cat:{user.Id:N}:{normalizedKind}:{safeOffset}:{safeLimit}:{normalizedSort}:{genre?.Trim().ToLowerInvariant()}:{year}:{unwatched}:{favorite}:{studio?.Trim().ToLowerInvariant()}:{country?.Trim().ToLowerInvariant()}:{person?.Trim().ToLowerInvariant()}:{minRating}:{media?.Trim().ToLowerInvariant()}:{(includePlayback ? 1 : 0)}");
 
         return GetOrAddCached(
             user.Id,
             cacheKey,
-            () => GetCatalogCore(user, normalizedKind, safeOffset, safeLimit, normalizedSort, genre, year, unwatched, favorite, studio, country, person, minRating, media));
+            () => GetCatalogCore(user, normalizedKind, safeOffset, safeLimit, normalizedSort, genre, year, unwatched, favorite, studio, country, person, minRating, media, includePlayback));
     }
 
     private TvCatalogResponse? GetCatalogCore(
@@ -1101,7 +1102,8 @@ public sealed partial class TvCatalogService : IDisposable
         string? country,
         string? person,
         double? minRating,
-        string? media)
+        string? media,
+        bool includePlayback = true)
     {
         switch (normalizedKind)
         {
@@ -1297,12 +1299,12 @@ public sealed partial class TvCatalogService : IDisposable
         var seasonCache = new Dictionary<Guid, Season?>();
         var albumCache = new Dictionary<Guid, MusicAlbum?>();
         var artistCache = new Dictionary<string, MusicArtist?>(StringComparer.OrdinalIgnoreCase);
-        var includePlayback = normalizedKind == "tracks";
+        var shouldIncludePlayback = includePlayback && normalizedKind == "tracks";
 
         var builtItems = page
             .Select(item =>
             {
-                var summary = BuildSummaryItem(item, user, GetCachedUserData(item), includePlayback: includePlayback, seriesCache, seasonCache, albumCache, artistCache);
+                var summary = BuildSummaryItem(item, user, GetCachedUserData(item), includePlayback: shouldIncludePlayback, seriesCache, seasonCache, albumCache, artistCache);
                 if (allowedAlbumsForArtists is not null && item is MusicArtist artistItem)
                 {
                     summary.ItemCount = allowedAlbumsForArtists.Count(album => MatchesArtist(album, artistItem));
@@ -2493,6 +2495,19 @@ public sealed partial class TvCatalogService : IDisposable
             target.ItemCount = count;
             subtitle = count.ToString(CultureInfo.InvariantCulture);
         }
+        else if (item is BoxSet boxSetItem)
+        {
+            var linkedIds = (boxSetItem.LinkedChildren ?? [])
+                .Where(link => link.ItemId.HasValue && link.ItemId.Value != Guid.Empty)
+                .Select(link => link.ItemId!.Value.ToString("N"))
+                .Distinct(StringComparer.Ordinal)
+                .ToArray();
+            if (linkedIds.Length > 0)
+            {
+                target.ItemIds = linkedIds;
+                target.ItemCount ??= linkedIds.Length;
+            }
+        }
 
         target.Id = item.Id.ToString("N");
         target.Kind = item switch
@@ -2510,6 +2525,21 @@ public sealed partial class TvCatalogService : IDisposable
         target.Title = item is BoxSet ? FormatCollectionTitle(item.Name) : (item.Name ?? string.Empty);
         target.OriginalTitle = string.IsNullOrWhiteSpace(item.OriginalTitle) ? null : item.OriginalTitle;
         target.Year = item.ProductionYear ?? item.PremiereDate?.Year;
+        target.Premiered = item.PremiereDate is { } premiered && premiered > DateTime.MinValue
+            ? premiered.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
+            : null;
+        target.DateAdded = item.DateCreated > DateTime.MinValue
+            ? item.DateCreated.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)
+            : null;
+        target.LastPlayed = userData?.LastPlayedDate is { } lastPlayed && lastPlayed > DateTime.MinValue
+            ? lastPlayed.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)
+            : null;
+        target.PlayCount = userData is { PlayCount: > 0 } ? userData.PlayCount : null;
+        target.Mpaa = string.IsNullOrWhiteSpace(item.OfficialRating) ? null : item.OfficialRating.Trim();
+        target.Studios = ExtractDistinctStrings(item.Studios);
+        target.Countries = ExtractDistinctStrings(item.ProductionLocations);
+        target.Tagline = string.IsNullOrWhiteSpace(item.Tagline) ? null : item.Tagline.Trim();
+        target.SortTitle = GetSortTitleSafe(item);
         target.Subtitle = subtitle;
         target.SeriesId = seriesId;
         target.SeriesTitle = string.IsNullOrWhiteSpace(seriesTitle) ? null : seriesTitle;
@@ -2523,6 +2553,7 @@ public sealed partial class TvCatalogService : IDisposable
         target.IsFavorite = userData?.IsFavorite ?? false;
         target.TmdbId = GetProviderIdSafe(item, MetadataProvider.Tmdb);
         target.ImdbId = GetProviderIdSafe(item, MetadataProvider.Imdb);
+        target.TvdbId = GetProviderIdSafe(item, MetadataProvider.Tvdb);
         target.Art = _artworkResolver.Resolve(item, parentSeries, parentSeason, parentAlbum);
         target.Technical = ExtractTechnical(item);
         target.Artist = artistName;
@@ -2532,7 +2563,7 @@ public sealed partial class TvCatalogService : IDisposable
         target.TrackNumber = trackNumber;
         target.DiscNumber = discNumber;
         target.Plot = TruncateSummaryPlot(item.Overview, 300);
-        target.Genres = ExtractSummaryGenres(item.Genres, 3);
+        target.Genres = ExtractDistinctStrings(item.Genres);
 
         if (includePlayback)
         {
@@ -2934,21 +2965,33 @@ public sealed partial class TvCatalogService : IDisposable
         return normalized[..cut].TrimEnd(' ', ',', ';', ':', '-', '—') + "…";
     }
 
-    private static IReadOnlyList<string>? ExtractSummaryGenres(string[]? genres, int maxCount)
+    private static IReadOnlyList<string>? ExtractDistinctStrings(string[]? values)
     {
-        if (genres is not { Length: > 0 })
+        if (values is not { Length: > 0 })
         {
             return null;
         }
 
-        var result = genres
-            .Where(g => !string.IsNullOrWhiteSpace(g))
-            .Select(g => g.Trim())
+        var result = values
+            .Where(v => !string.IsNullOrWhiteSpace(v))
+            .Select(v => v.Trim())
             .Distinct(StringComparer.OrdinalIgnoreCase)
-            .Take(maxCount)
             .ToArray();
 
         return result.Length > 0 ? result : null;
+    }
+
+    private static string? GetSortTitleSafe(BaseItem item)
+    {
+        try
+        {
+            var sort = item.SortName;
+            return string.IsNullOrWhiteSpace(sort) ? null : sort.Trim();
+        }
+        catch
+        {
+            return string.IsNullOrWhiteSpace(item.ForcedSortName) ? null : item.ForcedSortName.Trim();
+        }
     }
 
     private Dictionary<Guid, (int PlayCount, DateTime LastPlayedUtc)> ComputeAlbumPlayStats(

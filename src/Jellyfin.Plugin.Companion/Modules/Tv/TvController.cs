@@ -140,7 +140,8 @@ public sealed class TvController : ControllerBase
         [FromQuery] string? country = null,
         [FromQuery] string? person = null,
         [FromQuery(Name = "min_rating")] double? minRating = null,
-        [FromQuery] string? media = null)
+        [FromQuery] string? media = null,
+        [FromQuery(Name = "include_playback")] bool includePlayback = true)
     {
         if (!IsTvApiEnabled()) return NotFound();
         var user = await ResolveUserAsync().ConfigureAwait(false);
@@ -159,7 +160,8 @@ public sealed class TvController : ControllerBase
             country,
             person,
             minRating,
-            media);
+            media,
+            includePlayback);
         return result is null ? BadRequest("Unsupported catalog kind.") : Ok(result);
     }
 
