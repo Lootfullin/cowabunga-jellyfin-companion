@@ -1,3 +1,4 @@
+using System.Net;
 using Jellyfin.Plugin.Companion;
 
 namespace Companion.Tests;
@@ -109,5 +110,35 @@ public sealed class SmbShareDiscoveryTests
             "192.168.1.127");
         Assert.Single(childMapped);
         Assert.Equal(new SmbSuggestedMapping(@"P:\Movies", "smb://192.168.1.127/Movies", "Movies"), childMapped[0]);
+    }
+
+    [Fact]
+    public void SelectPreferredLanIpv4SkipsDockerBridgesAndContainerSubnets()
+    {
+        // Bare-metal Linux host with Docker bridges + real LAN NIC: ignores docker0/br-/veth and picks LAN IP.
+        var hostCandidates = new[]
+        {
+            new SmbShareDiscovery.NetworkAddressCandidate("docker0", "docker0", IPAddress.Parse("172.17.0.1"), true),
+            new SmbShareDiscovery.NetworkAddressCandidate("br-9f8e7d6c5b4a", "br-9f8e7d6c5b4a", IPAddress.Parse("172.18.0.1"), true),
+            new SmbShareDiscovery.NetworkAddressCandidate("veth1234abc", "veth1234abc", IPAddress.Parse("172.19.0.5"), true),
+            new SmbShareDiscovery.NetworkAddressCandidate("enp3s0", "Intel Ethernet", IPAddress.Parse("192.168.1.50"), true),
+        };
+        Assert.Equal("192.168.1.50", SmbShareDiscovery.SelectPreferredLanIpv4(hostCandidates, inContainer: false));
+
+        // Docker bridge container with only container-private 172.17.0.2: returns empty so controller falls back to Request.Host.
+        var bridgeContainerCandidates = new[]
+        {
+            new SmbShareDiscovery.NetworkAddressCandidate("lo", "lo", IPAddress.Loopback, false),
+            new SmbShareDiscovery.NetworkAddressCandidate("eth0", "eth0", IPAddress.Parse("172.17.0.2"), true),
+        };
+        Assert.Equal(string.Empty, SmbShareDiscovery.SelectPreferredLanIpv4(bridgeContainerCandidates, inContainer: true));
+
+        // Docker host-network container sees both docker0 and host LAN NIC: skips docker0 and returns host LAN IP.
+        var hostNetContainerCandidates = new[]
+        {
+            new SmbShareDiscovery.NetworkAddressCandidate("docker0", "docker0", IPAddress.Parse("172.17.0.1"), true),
+            new SmbShareDiscovery.NetworkAddressCandidate("enp3s0", "enp3s0", IPAddress.Parse("192.168.1.50"), true),
+        };
+        Assert.Equal("192.168.1.50", SmbShareDiscovery.SelectPreferredLanIpv4(hostNetContainerCandidates, inContainer: true));
     }
 }

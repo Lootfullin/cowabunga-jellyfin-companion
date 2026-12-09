@@ -1,3 +1,4 @@
+using System.Net;
 using System.Security.Claims;
 using System.Text.Json;
 using Jellyfin.Data.Enums;
@@ -57,7 +58,7 @@ public sealed class TvCatalogExpandedTests
         Mock<IChapterRepository> Chapters,
         TvEventHub EventHub,
         TvHandoffRegistry HandoffRegistry)
-        CreateHarness(CompanionTestContext context, User user)
+        CreateHarness(CompanionTestContext context, User user, CompanionHttpClientFactory? httpClientFactory = null)
     {
         BaseItem.LibraryManager = context.Manager.Object;
         var userData = new Mock<IUserDataManager>();
@@ -88,7 +89,9 @@ public sealed class TvCatalogExpandedTests
             NullLogger<TvCatalogService>.Instance,
             eventHub,
             handoffRegistry,
-            chapters.Object);
+            chapters.Object,
+            userManager: null,
+            httpClientFactory: httpClientFactory);
 
         var userManager = new Mock<IUserManager>();
         userManager.Setup(m => m.GetUserById(user.Id)).Returns(user);
@@ -674,7 +677,7 @@ public sealed class TvCatalogExpandedTests
         var adminOk = Assert.IsType<OkObjectResult>((await adminController.GetDiagnostics()).Result);
         var adminDiag = Assert.IsType<TvDiagnosticsResponse>(adminOk.Value);
         Assert.Equal(1, adminDiag.ApiVersion);
-        Assert.Equal("1.5.9", adminDiag.CompanionVersion);
+        Assert.Equal("1.5.10", adminDiag.CompanionVersion);
         Assert.Equal("srv-99999", adminDiag.ServerId);
         Assert.Equal("Admin", adminDiag.UserName);
         Assert.True(adminDiag.IsAdministrator);
@@ -1741,5 +1744,257 @@ public sealed class TvCatalogExpandedTests
         eventHub.Publish("library_changed", "video", kidsMovie.Id);
         Assert.True(adultSub.Reader.TryRead(out _));
         Assert.True(kidSub.Reader.TryRead(out _));
+    }
+
+    private sealed class DelegateHttpMessageHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(responder(request));
+    }
+
+    [Fact]
+    public async Task QbitStreamAllowsDynamicQbitSaveTempAndCategoryPathsWithApiKeyAndCookieAuth()
+    {
+        using var context = new CompanionTestContext();
+        var qbitDefaultDir = Path.Combine(context.Root, "qbit-default");
+        var qbitTempDir = Path.Combine(context.Root, "qbit-temp");
+        var qbitCategoryDir = Path.Combine(context.Root, "qbit-category-movies");
+        var qbitRelCategoryDir = Path.Combine(qbitDefaultDir, "shows-rel");
+        var outsideDir = Path.Combine(context.Root, "outside");
+        Directory.CreateDirectory(qbitDefaultDir);
+        Directory.CreateDirectory(qbitTempDir);
+        Directory.CreateDirectory(qbitCategoryDir);
+        Directory.CreateDirectory(qbitRelCategoryDir);
+        Directory.CreateDirectory(outsideDir);
+
+        var defaultFile = Path.Combine(qbitDefaultDir, "default.mkv");
+        var tempFile = Path.Combine(qbitTempDir, "downloading.mkv");
+        var catFile = Path.Combine(qbitCategoryDir, "category.mp4");
+        var relCatFile = Path.Combine(qbitRelCategoryDir, "s01e01.mkv");
+        var outsideFile = Path.Combine(outsideDir, "secret.mkv");
+        await File.WriteAllBytesAsync(defaultFile, [1, 2, 3]);
+        await File.WriteAllBytesAsync(tempFile, [4, 5, 6]);
+        await File.WriteAllBytesAsync(catFile, [7, 8, 9]);
+        await File.WriteAllBytesAsync(relCatFile, [10, 11, 12]);
+        await File.WriteAllBytesAsync(outsideFile, [13, 14, 15]);
+
+        // Categories / default mode: no static TvQbit*Path and no matching library VirtualFolders.
+        context.Config.TvQbitUrl = "http://qbit.local:8080";
+        context.Config.TvQbitApiKey = "secret-api-key";
+        context.Config.TvQbitSaveMode = "categories";
+        context.Manager.Setup(m => m.GetVirtualFolders()).Returns(new List<VirtualFolderInfo>());
+
+        var prefsRequests = 0;
+        var loginRequests = 0;
+        var requireCookieAuth = false;
+
+        using var httpFactory = new CompanionHttpClientFactory((_, _) => new DelegateHttpMessageHandler(req =>
+        {
+            var path = req.RequestUri!.AbsolutePath;
+            if (path.EndsWith("/api/v2/auth/login", StringComparison.OrdinalIgnoreCase))
+            {
+                loginRequests++;
+                var loginResp = new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("Ok.") };
+                loginResp.Headers.TryAddWithoutValidation("Set-Cookie", "SID=qbit-sid-123; HttpOnly; path=/");
+                return loginResp;
+            }
+
+            if (requireCookieAuth)
+            {
+                var hasCookie = req.Headers.TryGetValues("Cookie", out var cookies)
+                    && cookies.Any(c => c.Contains("SID=qbit-sid-123", StringComparison.Ordinal));
+                if (!hasCookie)
+                {
+                    return new HttpResponseMessage(HttpStatusCode.Forbidden);
+                }
+            }
+            else if (req.Headers.Authorization?.Scheme != "Bearer"
+                || req.Headers.Authorization?.Parameter != "secret-api-key")
+            {
+                return new HttpResponseMessage(HttpStatusCode.Forbidden);
+            }
+
+            if (path.EndsWith("/api/v2/app/preferences", StringComparison.OrdinalIgnoreCase))
+            {
+                prefsRequests++;
+                var prefs = JsonSerializer.Serialize(new
+                {
+                    save_path = qbitDefaultDir,
+                    temp_path_enabled = true,
+                    temp_path = qbitTempDir,
+                });
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(prefs) };
+            }
+
+            if (path.EndsWith("/api/v2/torrents/categories", StringComparison.OrdinalIgnoreCase))
+            {
+                var cats = JsonSerializer.Serialize(new Dictionary<string, object>
+                {
+                    ["movies"] = new { name = "movies", savePath = qbitCategoryDir },
+                    ["shows"] = new { name = "shows", savePath = "shows-rel" },
+                });
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(cats) };
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        }));
+
+        var adult = CreateUser("Adult");
+        var (service, controller, _, _, _, hub, _) = CreateHarness(context, adult, httpFactory);
+        using var _hub = hub;
+
+        foreach (var allowed in new[] { defaultFile, tempFile, catFile, relCatFile })
+        {
+            var res = await controller.StreamQbitFile(allowed);
+            var streamRes = Assert.IsType<FileStreamResult>(res);
+            await streamRes.FileStream.DisposeAsync();
+        }
+
+        // Dynamic roots were cached after the first fetch.
+        Assert.Equal(1, prefsRequests);
+
+        // Outside path still rejected with 403 even with dynamic qBit roots active.
+        var denied = Assert.IsType<ObjectResult>(await controller.StreamQbitFile(outsideFile));
+        Assert.Equal(StatusCodes.Status403Forbidden, denied.StatusCode);
+
+        // Switch to cookie login auth and verify InvalidateCache clears cached qBit roots.
+        requireCookieAuth = true;
+        context.Config.TvQbitApiKey = string.Empty;
+        context.Config.TvQbitUsername = "admin";
+        context.Config.TvQbitPassword = "secret";
+        service.InvalidateCache();
+
+        var cookieStream = Assert.IsType<FileStreamResult>(await controller.StreamQbitFile(catFile));
+        await cookieStream.FileStream.DisposeAsync();
+        Assert.Equal(1, loginRequests);
+        Assert.Equal(2, prefsRequests);
+    }
+
+    [Fact]
+    public async Task QbitStreamRejectsIntermediateDirectorySymlinkEscape()
+    {
+        using var context = new CompanionTestContext();
+        var qbitMoviesDir = Path.Combine(context.Root, "qbit-movies");
+        var outsideDir = Path.Combine(context.Root, "outside");
+        Directory.CreateDirectory(qbitMoviesDir);
+        Directory.CreateDirectory(outsideDir);
+
+        var secretFile = Path.Combine(outsideDir, "secret.mkv");
+        await File.WriteAllBytesAsync(secretFile, [1, 2, 3, 4]);
+
+        var linkDir = Path.Combine(qbitMoviesDir, "escape-link");
+        var symlinkCreated = false;
+        try
+        {
+            Directory.CreateSymbolicLink(linkDir, outsideDir);
+            symlinkCreated = true;
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+        {
+            // Unprivileged Windows environment without SeCreateSymbolicLinkPrivilege.
+        }
+
+        if (!symlinkCreated)
+        {
+            Assert.Equal(Path.GetFullPath(secretFile), TvCatalogService.ResolveCanonicalRealPath(secretFile));
+            return;
+        }
+
+        context.Config.TvQbitMoviePath = qbitMoviesDir;
+        context.Manager.Setup(m => m.GetVirtualFolders()).Returns(new List<VirtualFolderInfo>());
+
+        var adult = CreateUser("Adult");
+        var (_, controller, _, _, _, hub, _) = CreateHarness(context, adult);
+        using var _hub = hub;
+
+        var escapedPath = Path.Combine(linkDir, "secret.mkv");
+        var result = Assert.IsType<ObjectResult>(await controller.StreamQbitFile(escapedPath));
+        Assert.Equal(StatusCodes.Status403Forbidden, result.StatusCode);
+    }
+
+    [Fact]
+    public void ExtractTechnicalFromStreamsPopulatesDolbyVisionForDvOnlyStreams()
+    {
+        var movie = new Movie { Id = Guid.NewGuid(), Name = "Severance", Path = "/media/shows/Severance/S01E01.mkv", Container = "mkv" };
+
+        var dvOnly = TvCatalogService.ExtractTechnicalFromStreams(
+            movie,
+            [new MediaStream { Type = MediaStreamType.Video, Width = 3840, Height = 2160, VideoRangeType = VideoRangeType.DOVI }]);
+        Assert.Equal("Dolby Vision", dvOnly.DolbyVision);
+        Assert.Null(dvOnly.Hdr);
+        Assert.Contains("Dolby Vision", TvCatalogService.FormatMediaSourceLabel(dvOnly, null, null));
+
+        var dvSdr = TvCatalogService.ExtractTechnicalFromStreams(
+            movie,
+            [new MediaStream { Type = MediaStreamType.Video, Width = 3840, Height = 2160, VideoRangeType = VideoRangeType.DOVIWithSDR, DvProfile = 5 }]);
+        Assert.Equal("Dolby Vision P5", dvSdr.DolbyVision);
+        Assert.Null(dvSdr.Hdr);
+
+        var dvCodecTag = TvCatalogService.ExtractTechnicalFromStreams(
+            movie,
+            [new MediaStream { Type = MediaStreamType.Video, Width = 3840, Height = 2160, CodecTag = "dvh1" }]);
+        Assert.Equal("Dolby Vision", dvCodecTag.DolbyVision);
+
+        var dvHdr10 = TvCatalogService.ExtractTechnicalFromStreams(
+            movie,
+            [new MediaStream { Type = MediaStreamType.Video, Width = 3840, Height = 2160, VideoRangeType = VideoRangeType.DOVIWithHDR10, DvProfile = 8 }]);
+        Assert.Equal("Dolby Vision P8", dvHdr10.DolbyVision);
+        Assert.Equal("HDR10", dvHdr10.Hdr);
+    }
+
+    [Fact]
+    public void KidsPlaylistFilteringHidesAllRestrictedPlaylistsAndFiltersMixedCounts()
+    {
+        using var context = new CompanionTestContext();
+        var adult = CreateUser("Adult");
+        var kid = CreateUser("Kid");
+        kid.MaxParentalRatingScore = 6;
+
+        var (service, _, _, _, _, hub, _) = CreateHarness(context, kid);
+        using var _hub = hub;
+
+        var adultMovie = new Movie { Id = Guid.NewGuid(), Name = "Deadpool", OfficialRating = "18+", ProductionYear = 2016 };
+        var kidsMovie = new Movie { Id = Guid.NewGuid(), Name = "Totoro", OfficialRating = "0+", ProductionYear = 1988 };
+
+        // Neither playlist carries explicit tags or ratings itself; filtering must inspect children.
+        var adultOnlyPlaylist = new TestPlaylist([adultMovie]) { Id = Guid.NewGuid(), Name = "Action Night" };
+        var mixedPlaylist = new TestPlaylist([kidsMovie, adultMovie]) { Id = Guid.NewGuid(), Name = "Weekend Mix" };
+
+        context.Manager.Setup(m => m.GetItemById(adultMovie.Id)).Returns(adultMovie);
+        context.Manager.Setup(m => m.GetItemById(kidsMovie.Id)).Returns(kidsMovie);
+        context.Manager.Setup(m => m.GetItemById(adultOnlyPlaylist.Id)).Returns(adultOnlyPlaylist);
+        context.Manager.Setup(m => m.GetItemById(mixedPlaylist.Id)).Returns(mixedPlaylist);
+        context.Manager.Setup(m => m.GetItemList(It.IsAny<InternalItemsQuery>()))
+            .Returns((InternalItemsQuery q) =>
+            {
+                if (q.IncludeItemTypes.Contains(BaseItemKind.Playlist))
+                {
+                    return [adultOnlyPlaylist, mixedPlaylist];
+                }
+
+                return [];
+            });
+
+        // Kids sees only mixedPlaylist with filtered allowed child count = 1.
+        var kidHome = service.GetHome(kid);
+        var kidHomePl = Assert.Single(kidHome.Shelves.Playlists);
+        Assert.Equal("Weekend Mix", kidHomePl.Title);
+        Assert.Equal(1, kidHomePl.ItemCount);
+        Assert.Equal("1", kidHomePl.Subtitle);
+
+        var kidCatalogPl = Assert.Single(service.GetCatalog(kid, "playlists")!.Items);
+        Assert.Equal("Weekend Mix", kidCatalogPl.Title);
+        Assert.Equal(1, kidCatalogPl.ItemCount);
+
+        Assert.Null(service.GetCard(kid, adultOnlyPlaylist.Id));
+        var kidMixedCard = service.GetCard(kid, mixedPlaylist.Id)!;
+        Assert.Equal(1, kidMixedCard.ItemCount);
+        Assert.Equal(["Totoro"], kidMixedCard.Items!.Select(i => i.Title).ToArray());
+
+        // Adult sees both playlists and full unfiltered count = 2.
+        var adultHome = service.GetHome(adult);
+        Assert.Equal(2, adultHome.Shelves.Playlists.Count);
+        var adultMixed = Assert.Single(adultHome.Shelves.Playlists, p => p.Title == "Weekend Mix");
+        Assert.Equal(2, adultMixed.ItemCount);
     }
 }

@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text.Json;
+using Jellyfin.Plugin.Companion.Configuration;
 using Jellyfin.Plugin.Companion.Modules.Tv;
 using Jellyfin.Plugin.CustomArtwork;
 using MediaBrowser.Controller.Drawing;
@@ -59,7 +60,7 @@ public sealed class TvArtworkResolverTests
     public async Task ResolvesCloudWebpPosterAndLogoByPriorityOrder()
     {
         using var context = new CompanionTestContext();
-        var movie = new Movie { Id = Guid.NewGuid(), Name = "Dune", Path = @"P:\Movies\Dune (2021)\Dune.mkv" };
+        var movie = new Movie { Id = Guid.NewGuid(), Name = "Dune", Path = Path.Combine(context.Root, "Movies", "Dune (2021)", "Dune.mkv") };
         movie.SetProviderId(MetadataProvider.Tmdb, "438631");
         movie.ImageInfos =
         [
@@ -118,7 +119,7 @@ public sealed class TvArtworkResolverTests
     public async Task PosterPriorityFallsThroughFullThenMidThenSmallWhenHigherVariantsMissingOrInvalid()
     {
         using var context = new CompanionTestContext();
-        var movie = new Movie { Id = Guid.NewGuid(), Name = "Arrival" };
+        var movie = new Movie { Id = Guid.NewGuid(), Name = "Arrival", Path = Path.Combine(context.Root, "Movies", "Arrival", "Arrival.mkv") };
         movie.SetProviderId(MetadataProvider.Tmdb, "329865");
 
         var posterFile = new ArtworkManifestFile
@@ -192,7 +193,7 @@ public sealed class TvArtworkResolverTests
         collection.SetProviderId(MetadataProvider.Tmdb, "2344");
         collection.ImageInfos = [new ItemImageInfo { Type = ImageType.Backdrop, Path = "/c/bg.jpg" }];
 
-        var series = new Series { Id = Guid.NewGuid(), Name = "Andor" };
+        var series = new Series { Id = Guid.NewGuid(), Name = "Andor", Path = Path.Combine(context.Root, "Shows", "Andor") };
         series.SetProviderId(MetadataProvider.Tmdb, "83867");
         series.ImageInfos =
         [
@@ -326,6 +327,111 @@ public sealed class TvArtworkResolverTests
         Assert.Equal($"/Items/{album.Id:N}/Images/Primary?format=Jpg&quality=88&maxWidth=600", fallbackTrackArt.Poster);
         Assert.Equal($"/Items/{album.Id:N}/Images/Primary?format=Jpg&quality=88&maxWidth=600", fallbackTrackArt.Thumb);
         Assert.Equal($"/Items/{album.Id:N}/Images/Backdrop/0?format=Jpg&quality=85&maxWidth=1920", fallbackTrackArt.Fanart);
+    }
+
+    [Fact]
+    public async Task RespectsMasterPluginToggleCollectionToggleAndPerLibraryArtworkOptIn()
+    {
+        using var context = new CompanionTestContext(allLibraries: false);
+        var enabledLibId = Guid.NewGuid();
+        var disabledLibId = Guid.NewGuid();
+        var enabledRoot = Path.Combine(context.Root, "EnabledMovies");
+        var disabledRoot = Path.Combine(context.Root, "DisabledMovies");
+        Directory.CreateDirectory(enabledRoot);
+        Directory.CreateDirectory(disabledRoot);
+
+        context.Manager.Setup(m => m.GetVirtualFolders()).Returns(new List<VirtualFolderInfo>
+        {
+            new() { ItemId = enabledLibId.ToString("N"), Name = "Enabled Movies", Locations = [enabledRoot] },
+            new() { ItemId = disabledLibId.ToString("N"), Name = "Disabled Movies", Locations = [disabledRoot] },
+        });
+        CompanionPlugin.Policy?.Invalidate();
+
+        context.Config.Enabled = true;
+        context.Config.ArtworkEnabled = true;
+        context.Config.CollectionArtworkEnabled = false;
+        context.Config.Libraries =
+        [
+            new LibraryRule { LibraryId = enabledLibId, Resolver = true, Metadata = true, Artwork = true },
+            new LibraryRule { LibraryId = disabledLibId, Resolver = true, Metadata = true, Artwork = false },
+        ];
+
+        var enabledMovie = new Movie
+        {
+            Id = Guid.NewGuid(),
+            Name = "Dune",
+            Path = Path.Combine(enabledRoot, "Dune (2021)", "Dune.mkv"),
+            ImageInfos = [new ItemImageInfo { Type = ImageType.Primary, Path = "/local/dune.jpg" }],
+        };
+        enabledMovie.SetProviderId(MetadataProvider.Tmdb, "438631");
+
+        var disabledMovie = new Movie
+        {
+            Id = Guid.NewGuid(),
+            Name = "Arrival",
+            Path = Path.Combine(disabledRoot, "Arrival (2016)", "Arrival.mkv"),
+            ImageInfos = [new ItemImageInfo { Type = ImageType.Primary, Path = "/local/arrival.jpg" }],
+        };
+        disabledMovie.SetProviderId(MetadataProvider.Tmdb, "329865");
+
+        var collection = new BoxSet
+        {
+            Id = Guid.NewGuid(),
+            Name = "The Matrix Collection",
+            ImageInfos = [new ItemImageInfo { Type = ImageType.Primary, Path = "/local/matrix.jpg" }],
+        };
+        collection.SetProviderId(MetadataProvider.Tmdb, "2344");
+
+        var manifestFiles = new[]
+        {
+            new ArtworkManifestFile
+            {
+                Path = "Movies/Dune/poster.jpg",
+                Sha256 = new string('1', 64),
+                Size = 5000,
+                Scope = "item",
+                TmdbId = 438631,
+                ArtworkType = "poster",
+                ReleaseNames = ["Dune (2021)"],
+                Previews = new() { ["poster_big"] = Preview("_Previews/11/h/dune.webp") },
+            },
+            new ArtworkManifestFile
+            {
+                Path = "Movies/Arrival/poster.jpg",
+                Sha256 = new string('2', 64),
+                Size = 5000,
+                Scope = "item",
+                TmdbId = 329865,
+                ArtworkType = "poster",
+                ReleaseNames = ["Arrival (2016)"],
+                Previews = new() { ["poster_big"] = Preview("_Previews/22/h/arrival.webp") },
+            },
+            new ArtworkManifestFile
+            {
+                Path = "Collections/Matrix/poster.jpg",
+                Sha256 = new string('3', 64),
+                Size = 5000,
+                Scope = "collection",
+                TmdbId = 2344,
+                ArtworkType = "poster",
+                ReleaseNames = ["The Matrix Collection"],
+                Previews = new() { ["poster_big"] = Preview("_Previews/33/h/matrix.webp") },
+            },
+        };
+
+        var index = await BuildIndexAsync(context, [enabledMovie, disabledMovie, collection], manifestFiles);
+        var resolver = new TvArtworkResolver(index, null, context.Manager.Object);
+
+        // Per-library opt-in: enabled library gets cloud WebP; disabled library falls back to Jellyfin image.
+        Assert.Equal("https://artwork.cowabunga.cc/Media/_Previews/11/h/dune.webp", resolver.ResolvePoster(enabledMovie));
+        Assert.Equal($"/Items/{disabledMovie.Id:N}/Images/Primary?format=Jpg&quality=88&maxWidth=800", resolver.ResolvePoster(disabledMovie));
+
+        // Collection artwork toggle: disabled collection falls back to Jellyfin image.
+        Assert.Equal($"/Items/{collection.Id:N}/Images/Primary?format=Jpg&quality=88&maxWidth=800", resolver.ResolvePoster(collection));
+
+        // Master plugin toggle: disabling Companion stops serving cloud WebP for all libraries.
+        context.Config.Enabled = false;
+        Assert.Equal($"/Items/{enabledMovie.Id:N}/Images/Primary?format=Jpg&quality=88&maxWidth=800", resolver.ResolvePoster(enabledMovie));
     }
 
     private sealed class ManifestHandler(ArtworkManifest manifest) : HttpMessageHandler

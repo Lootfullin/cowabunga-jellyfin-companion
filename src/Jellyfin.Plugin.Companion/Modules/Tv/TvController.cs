@@ -75,7 +75,10 @@ public sealed class TvController : ControllerBase
         var user = await ResolveUserAsync().ConfigureAwait(false);
         if (user is null) return Unauthorized();
 
-        var (fullPath, contentType, statusCode, error) = _catalog.TryResolveQbitStreamFile(user, path);
+        var (fullPath, contentType, statusCode, error) = await _catalog.TryResolveQbitStreamFileAsync(
+            user,
+            path,
+            HttpContext?.RequestAborted ?? CancellationToken.None).ConfigureAwait(false);
         if (statusCode != StatusCodes.Status200OK || string.IsNullOrEmpty(fullPath) || string.IsNullOrEmpty(contentType))
         {
             return StatusCode(statusCode, error);

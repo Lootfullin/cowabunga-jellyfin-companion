@@ -129,12 +129,12 @@
       <div id="TvQbitFoldersBlock" class="qbitBlock">
         <div class="inputContainer">
           <label class="inputLabel" for="TvQbitMoviePath">Папка для фильмов</label>
-          <input is="emby-input" type="text" id="TvQbitMoviePath" placeholder="P:\Movies">
+          <input is="emby-input" type="text" id="TvQbitMoviePath" placeholder="/media/movies">
           <div id="TvQbitMovieChips" class="qbitChips"></div>
         </div>
         <div class="inputContainer">
           <label class="inputLabel" for="TvQbitAnimationPath">Папка для мультфильмов и анимации (необязательно)</label>
-          <input is="emby-input" type="text" id="TvQbitAnimationPath" placeholder="P:\Animation">
+          <input is="emby-input" type="text" id="TvQbitAnimationPath" placeholder="/media/animation">
           <div id="TvQbitAnimationChips" class="qbitChips"></div>
           <div class="fieldDescription">Если задана, фильмы с жанром «Мультфильм» / «Анимация» будут автоматически сохраняться сюда.</div>
         </div>
@@ -155,7 +155,7 @@
         <div id="TvQbitMoviePreview" class="qbitPreview"></div>
         <div class="inputContainer" style="margin-top:1.2em">
           <label class="inputLabel" for="TvQbitSeriesPath">Папка для сериалов</label>
-          <input is="emby-input" type="text" id="TvQbitSeriesPath" placeholder="P:\Shows">
+          <input is="emby-input" type="text" id="TvQbitSeriesPath" placeholder="/media/shows">
           <div id="TvQbitSeriesChips" class="qbitChips"></div>
         </div>
         <div class="selectContainer">
@@ -268,7 +268,7 @@
       serverInput.setAttribute('list', 'TvServerFolderOptions');
       serverInput.setAttribute('spellcheck', 'false');
       serverInput.setAttribute('aria-label', 'Папка на сервере');
-      serverInput.placeholder = 'P:\\Movies';
+      serverInput.placeholder = '/media/movies';
       serverInput.value = serverPrefix || '';
       const arrow = document.createElement('span');
       arrow.className = 'tvMapArrow';
@@ -419,7 +419,7 @@
       page.querySelector('#TvQbitDefaultBlock').hidden = mode !== 'default';
     }
     function renderTemplateSample(basePath, tpl, sample, leaf) {
-      const root = (basePath || '').trim() || (sample.isSeries ? 'P:\\Shows' : 'P:\\Movies');
+      const root = (basePath || '').trim() || (sample.isSeries ? '/media/shows' : '/media/movies');
       const sep = root.indexOf('\\') >= 0 || /^[a-zA-Z]:/.test(root) ? '\\' : '/';
       const cleanRoot = root.replace(/[\\/]+$/, '');
       const rendered = (tpl || '').trim()
@@ -430,7 +430,8 @@
         .replace(/[<>:"|?*]/g, '')
         .replace(/[\\/]+/g, sep)
         .replace(/^[\\/]+|[\\/]+$/g, '');
-      return 'Пример: ' + cleanRoot + sep + (rendered ? rendered + sep : '') + leaf;
+      const cleanLeaf = (leaf || '').replace(/[\\/]+/g, sep).replace(/^[\\/]+/, '');
+      return 'Пример: ' + cleanRoot + sep + (rendered ? rendered + sep : '') + cleanLeaf;
     }
     function syncTemplateControl(prefix, sample, leaf) {
       const sel = page.querySelector('#' + prefix + 'Preset');
@@ -475,7 +476,7 @@
     const seriesSample = { year: '2026', original: 'VisionQuest', title: 'Квест Вижна', tmdb: '245927', isSeries: true };
     function updatePreviews() {
       syncTemplateControl('TvQbitMovieTemplate', movieSample, 'Interstellar (2014) [UHD MEL].mkv');
-      syncTemplateControl('TvQbitSeriesTemplate', seriesSample, 'VisionQuest (2026)\\Season 1\\S01E01.mkv');
+      syncTemplateControl('TvQbitSeriesTemplate', seriesSample, 'VisionQuest (2026)/Season 1/S01E01.mkv');
     }
     page.querySelector('#TvQbitSaveMode').addEventListener('change', syncQbitModeUi);
     page.querySelector('#TvQbitMovieTemplatePreset').addEventListener('change', updatePreviews);
@@ -504,7 +505,7 @@
           page.querySelector('#TvQbitAskFolder').checked = readProp(config, 'TvQbitAskFolder') === true;
           syncQbitModeUi();
           loadTemplateControl('TvQbitMovieTemplate', readProp(config, 'TvQbitMovieTemplate'), movieSample, 'Interstellar (2014) [UHD MEL].mkv');
-          loadTemplateControl('TvQbitSeriesTemplate', readProp(config, 'TvQbitSeriesTemplate'), seriesSample, 'VisionQuest (2026)\\Season 1\\S01E01.mkv');
+          loadTemplateControl('TvQbitSeriesTemplate', readProp(config, 'TvQbitSeriesTemplate'), seriesSample, 'VisionQuest (2026)/Season 1/S01E01.mkv');
           configLoaded = true;
           if (submitButton) submitButton.disabled = false;
         } catch (_) {

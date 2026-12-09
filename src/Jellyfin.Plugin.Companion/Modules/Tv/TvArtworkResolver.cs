@@ -187,8 +187,19 @@ public sealed class TvArtworkResolver
 
     private string? ResolveCloudWebp(BaseItem item, bool isLogo)
     {
+        var policyItem = item;
+        if (policyItem is Season season && string.IsNullOrWhiteSpace(season.Path) && season.SeriesId != Guid.Empty)
+        {
+            policyItem = _libraryManager?.GetItemById(season.SeriesId) ?? policyItem;
+        }
+
+        if (!LibraryPolicy.Allows(CompanionModule.Artwork, policyItem))
+        {
+            return null;
+        }
+
         var config = CompanionPlugin.GetConfiguration();
-        if (!config.ArtworkEnabled || !_artworkIndex.RemoteArtworkAvailable)
+        if (!_artworkIndex.RemoteArtworkAvailable)
         {
             return null;
         }

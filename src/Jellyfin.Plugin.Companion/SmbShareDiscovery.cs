@@ -51,13 +51,134 @@ public static class SmbShareDiscovery
         return DiscoverUnixSambaShares();
     }
 
-    public static string GetPreferredLanHost()
+    internal sealed record NetworkAddressCandidate(
+        string InterfaceName,
+        string InterfaceDescription,
+        IPAddress Address,
+        bool HasIpv4Gateway);
+
+    internal static bool IsContainerBridgeInterface(string? name, string? description)
     {
+        var cleanName = (name ?? string.Empty).Trim();
+        if (cleanName.StartsWith("docker", StringComparison.OrdinalIgnoreCase)
+            || cleanName.StartsWith("veth", StringComparison.OrdinalIgnoreCase)
+            || cleanName.StartsWith("br-", StringComparison.OrdinalIgnoreCase)
+            || cleanName.StartsWith("cni", StringComparison.OrdinalIgnoreCase)
+            || cleanName.StartsWith("flannel", StringComparison.OrdinalIgnoreCase)
+            || cleanName.StartsWith("podman", StringComparison.OrdinalIgnoreCase)
+            || cleanName.StartsWith("virbr", StringComparison.OrdinalIgnoreCase)
+            || cleanName.StartsWith("kube-", StringComparison.OrdinalIgnoreCase)
+            || cleanName.StartsWith("cali", StringComparison.OrdinalIgnoreCase)
+            || cleanName.Equals("lo", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        var cleanDesc = (description ?? string.Empty).Trim();
+        return cleanDesc.Contains("Docker", StringComparison.OrdinalIgnoreCase)
+            || cleanDesc.Contains("veth", StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static bool IsRunningInContainer()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return false;
+        }
+
         try
         {
-            string? bestIp = null;
-            var bestScore = int.MinValue;
+            if (File.Exists("/.dockerenv") || File.Exists("/run/.containerenv"))
+            {
+                return true;
+            }
 
+            if (File.Exists("/proc/1/cgroup"))
+            {
+                var cgroup = File.ReadAllText("/proc/1/cgroup");
+                if (cgroup.Contains("docker", StringComparison.OrdinalIgnoreCase)
+                    || cgroup.Contains("containerd", StringComparison.OrdinalIgnoreCase)
+                    || cgroup.Contains("kubepods", StringComparison.OrdinalIgnoreCase)
+                    || cgroup.Contains("podman", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+        }
+        catch
+        {
+            // Ignore container probe errors.
+        }
+
+        return false;
+    }
+
+    internal static string SelectPreferredLanIpv4(
+        IEnumerable<NetworkAddressCandidate> candidates,
+        bool inContainer)
+    {
+        string? bestIp = null;
+        var bestScore = int.MinValue;
+
+        foreach (var candidate in candidates)
+        {
+            var address = candidate.Address;
+            if (address.AddressFamily != AddressFamily.InterNetwork || IPAddress.IsLoopback(address))
+            {
+                continue;
+            }
+
+            if (IsContainerBridgeInterface(candidate.InterfaceName, candidate.InterfaceDescription))
+            {
+                continue;
+            }
+
+            var bytes = address.GetAddressBytes();
+            if (bytes.Length != 4 || (bytes[0] == 169 && bytes[1] == 254))
+            {
+                continue;
+            }
+
+            var isRfc1918BridgeRange = bytes[0] == 172 && bytes[1] >= 16 && bytes[1] <= 31;
+            if (inContainer && isRfc1918BridgeRange)
+            {
+                continue;
+            }
+
+            var adapterLabel = $"{candidate.InterfaceName} {candidate.InterfaceDescription}";
+            var isVirtual = adapterLabel.Contains("vEthernet", StringComparison.OrdinalIgnoreCase)
+                || adapterLabel.Contains("WSL", StringComparison.OrdinalIgnoreCase)
+                || adapterLabel.Contains("Hyper-V", StringComparison.OrdinalIgnoreCase)
+                || adapterLabel.Contains("VirtualBox", StringComparison.OrdinalIgnoreCase)
+                || adapterLabel.Contains("VMware", StringComparison.OrdinalIgnoreCase)
+                || adapterLabel.Contains("Tailscale", StringComparison.OrdinalIgnoreCase)
+                || adapterLabel.Contains("ZeroTier", StringComparison.OrdinalIgnoreCase);
+
+            var isPrivate = bytes[0] == 10
+                || (bytes[0] == 192 && bytes[1] == 168)
+                || isRfc1918BridgeRange;
+
+            var score = (candidate.HasIpv4Gateway ? 100 : 0)
+                + (isPrivate ? 50 : 0)
+                + (bytes[0] == 192 && bytes[1] == 168 ? 10 : 0)
+                - (isVirtual ? 40 : 0);
+
+            if (score > bestScore)
+            {
+                bestScore = score;
+                bestIp = address.ToString();
+            }
+        }
+
+        return bestIp ?? string.Empty;
+    }
+
+    public static string GetPreferredLanHost()
+    {
+        var inContainer = IsRunningInContainer();
+        try
+        {
+            var candidates = new List<NetworkAddressCandidate>();
             foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
             {
                 if (nic.OperationalStatus != OperationalStatus.Up
@@ -81,47 +202,20 @@ public static class SmbShareDiscovery
                     && !IPAddress.IsLoopback(addr)
                     && !addr.Equals(IPAddress.Any));
 
-                var adapterLabel = $"{nic.Name} {nic.Description}";
-                var isVirtual = adapterLabel.Contains("vEthernet", StringComparison.OrdinalIgnoreCase)
-                    || adapterLabel.Contains("WSL", StringComparison.OrdinalIgnoreCase)
-                    || adapterLabel.Contains("Docker", StringComparison.OrdinalIgnoreCase)
-                    || adapterLabel.Contains("Hyper-V", StringComparison.OrdinalIgnoreCase)
-                    || adapterLabel.Contains("VirtualBox", StringComparison.OrdinalIgnoreCase)
-                    || adapterLabel.Contains("VMware", StringComparison.OrdinalIgnoreCase)
-                    || adapterLabel.Contains("Tailscale", StringComparison.OrdinalIgnoreCase)
-                    || adapterLabel.Contains("ZeroTier", StringComparison.OrdinalIgnoreCase);
-
                 foreach (var uni in props.UnicastAddresses)
                 {
-                    var address = uni?.Address;
-                    if (address is null || address.AddressFamily != AddressFamily.InterNetwork || IPAddress.IsLoopback(address))
+                    if (uni?.Address is { } address)
                     {
-                        continue;
-                    }
-
-                    var bytes = address.GetAddressBytes();
-                    if (bytes.Length != 4 || (bytes[0] == 169 && bytes[1] == 254))
-                    {
-                        continue;
-                    }
-
-                    var isPrivate = bytes[0] == 10
-                        || (bytes[0] == 192 && bytes[1] == 168)
-                        || (bytes[0] == 172 && bytes[1] >= 16 && bytes[1] <= 31);
-
-                    var score = (hasIpv4Gateway ? 100 : 0)
-                        + (isPrivate ? 50 : 0)
-                        + (bytes[0] == 192 && bytes[1] == 168 ? 10 : 0)
-                        - (isVirtual ? 40 : 0);
-
-                    if (score > bestScore)
-                    {
-                        bestScore = score;
-                        bestIp = address.ToString();
+                        candidates.Add(new NetworkAddressCandidate(
+                            nic.Name,
+                            nic.Description,
+                            address,
+                            hasIpv4Gateway));
                     }
                 }
             }
 
+            var bestIp = SelectPreferredLanIpv4(candidates, inContainer);
             if (!string.IsNullOrWhiteSpace(bestIp))
             {
                 return bestIp;
@@ -129,7 +223,12 @@ public static class SmbShareDiscovery
         }
         catch
         {
-            // Fall back to host name.
+            // Fall back to host name when not inside a container.
+        }
+
+        if (inContainer)
+        {
+            return string.Empty;
         }
 
         try

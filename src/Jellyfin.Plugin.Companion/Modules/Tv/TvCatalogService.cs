@@ -1,7 +1,9 @@
 using System.Collections.Concurrent;
 using System.Globalization;
+using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using Jellyfin.Data;
 using Jellyfin.Data.Enums;
@@ -33,6 +35,9 @@ public sealed partial class TvCatalogService : IDisposable
     private const double MinResumeSeconds = 30.0;
     private const int MaxCacheEntries = 512;
     internal static readonly TimeSpan CacheTtl = TimeSpan.FromMinutes(30);
+    internal static readonly TimeSpan QbitDynamicRootsCacheTtl = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan QbitDynamicRootsErrorCacheTtl = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan QbitDynamicRootsRequestTimeout = TimeSpan.FromMilliseconds(2500);
 
     private static readonly Dictionary<string, string> QbitStreamVideoMimeTypes = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -62,6 +67,8 @@ public sealed partial class TvCatalogService : IDisposable
     private readonly ConcurrentDictionary<Guid, long> _userVersions = new();
     private readonly ConcurrentDictionary<string, CacheSlot> _cache = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<Guid, (long SavedTicks, TvTechnicalInfo? Info)> _technicalCache = new();
+    private readonly object _qbitRootsSync = new();
+    private (string? Key, IReadOnlyList<string>? Roots, long ExpiresAtTicks) _qbitDynamicRootsCache;
 
     private static readonly string[] NetworkSchemes =
     [
@@ -88,6 +95,7 @@ public sealed partial class TvCatalogService : IDisposable
     private readonly TvHandoffRegistry? _handoffRegistry;
     private readonly IChapterRepository? _chapterRepository;
     private readonly IUserManager? _userManager;
+    private readonly CompanionHttpClientFactory? _httpClientFactory;
 
     public TvCatalogService(
         ILibraryManager libraryManager,
@@ -102,7 +110,8 @@ public sealed partial class TvCatalogService : IDisposable
         TvEventHub? eventHub = null,
         TvHandoffRegistry? handoffRegistry = null,
         IChapterRepository? chapterRepository = null,
-        IUserManager? userManager = null)
+        IUserManager? userManager = null,
+        CompanionHttpClientFactory? httpClientFactory = null)
     {
         _libraryManager = libraryManager;
         _userDataManager = userDataManager;
@@ -117,6 +126,7 @@ public sealed partial class TvCatalogService : IDisposable
         _handoffRegistry = handoffRegistry;
         _chapterRepository = chapterRepository;
         _userManager = userManager;
+        _httpClientFactory = httpClientFactory;
 
         _libraryManager.ItemAdded += OnLibraryChanged;
         _libraryManager.ItemUpdated += OnLibraryChanged;
@@ -148,6 +158,10 @@ public sealed partial class TvCatalogService : IDisposable
 
         _cache.Clear();
         _technicalCache.Clear();
+        lock (_qbitRootsSync)
+        {
+            _qbitDynamicRootsCache = default;
+        }
     }
 
     internal void InvalidateCache(Guid? userId = null)
@@ -175,6 +189,10 @@ public sealed partial class TvCatalogService : IDisposable
             Interlocked.Increment(ref _globalVersion);
             _cache.Clear();
             _technicalCache.Clear();
+            lock (_qbitRootsSync)
+            {
+                _qbitDynamicRootsCache = default;
+            }
         }
     }
 
@@ -383,7 +401,13 @@ public sealed partial class TvCatalogService : IDisposable
 
     public (string? FullPath, string? ContentType, int StatusCode, string? Error) TryResolveQbitStreamFile(
         User user,
-        string? requestedPath)
+        string? requestedPath) =>
+        TryResolveQbitStreamFileAsync(user, requestedPath, CancellationToken.None).GetAwaiter().GetResult();
+
+    public async Task<(string? FullPath, string? ContentType, int StatusCode, string? Error)> TryResolveQbitStreamFileAsync(
+        User user,
+        string? requestedPath,
+        CancellationToken cancellationToken = default)
     {
         if (HasParentalRestrictions(user))
         {
@@ -417,7 +441,19 @@ public sealed partial class TvCatalogService : IDisposable
         var comparison = OperatingSystem.IsWindows()
             ? StringComparison.OrdinalIgnoreCase
             : StringComparison.Ordinal;
-        var allowedRoots = CollectAllowedQbitStreamRoots();
+        var config = CompanionPlugin.GetConfiguration();
+        var staticRoots = CollectStaticQbitStreamRoots(config);
+        IReadOnlyList<string> allowedRoots = staticRoots;
+        var fetchedDynamicRoots = false;
+
+        if (!IsPathStrictlyInsideAnyRoot(fullPath, allowedRoots, comparison)
+            && !string.IsNullOrWhiteSpace(config.TvQbitUrl))
+        {
+            var dynamicRoots = await GetQbitDynamicRootsAsync(config, cancellationToken).ConfigureAwait(false);
+            fetchedDynamicRoots = true;
+            allowedRoots = MergeNormalizedRoots(staticRoots, dynamicRoots);
+        }
+
         if (!IsPathStrictlyInsideAnyRoot(fullPath, allowedRoots, comparison))
         {
             return (null, null, 403, "Path is outside configured media roots.");
@@ -434,29 +470,37 @@ public sealed partial class TvCatalogService : IDisposable
             return (null, null, 404, "Requested video file was not found.");
         }
 
+        string realPath;
         try
         {
-            var resolvedLink = new FileInfo(fullPath).ResolveLinkTarget(returnFinalTarget: true);
-            if (resolvedLink is not null)
-            {
-                var targetFullPath = Path.GetFullPath(resolvedLink.FullName);
-                if (!IsPathStrictlyInsideAnyRoot(targetFullPath, allowedRoots, comparison))
-                {
-                    return (null, null, 403, "Resolved file target is outside configured media roots.");
-                }
-            }
+            realPath = ResolveCanonicalRealPath(fullPath);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
             return (null, null, 403, "Unable to verify file path.");
         }
 
-        return (fullPath, contentType, 200, null);
+        var canonicalAllowedRoots = ExpandAllowedRootsWithRealPaths(allowedRoots, comparison);
+        if (!IsPathStrictlyInsideAnyRoot(realPath, canonicalAllowedRoots, comparison))
+        {
+            if (!fetchedDynamicRoots && !string.IsNullOrWhiteSpace(config.TvQbitUrl))
+            {
+                var dynamicRoots = await GetQbitDynamicRootsAsync(config, cancellationToken).ConfigureAwait(false);
+                allowedRoots = MergeNormalizedRoots(staticRoots, dynamicRoots);
+                canonicalAllowedRoots = ExpandAllowedRootsWithRealPaths(allowedRoots, comparison);
+            }
+
+            if (!IsPathStrictlyInsideAnyRoot(realPath, canonicalAllowedRoots, comparison))
+            {
+                return (null, null, 403, "Resolved file target is outside configured media roots.");
+            }
+        }
+
+        return (realPath, contentType, 200, null);
     }
 
-    private List<string> CollectAllowedQbitStreamRoots()
+    private List<string> CollectStaticQbitStreamRoots(PluginConfiguration config)
     {
-        var config = CompanionPlugin.GetConfiguration();
         var rawRoots = new List<string?>
         {
             config.TvQbitMoviePath,
@@ -479,6 +523,15 @@ public sealed partial class TvCatalogService : IDisposable
             }
         }
 
+        return NormalizeAllowedRootList(rawRoots);
+    }
+
+    private static List<string> NormalizeAllowedRootList(IEnumerable<string?> rawRoots)
+    {
+        var comparison = OperatingSystem.IsWindows()
+            ? StringComparer.OrdinalIgnoreCase
+            : StringComparer.Ordinal;
+        var seen = new HashSet<string>(comparison);
         var roots = new List<string>();
         foreach (var raw in rawRoots)
         {
@@ -499,7 +552,7 @@ public sealed partial class TvCatalogService : IDisposable
             try
             {
                 var canonical = NormalizeCanonicalRoot(Path.GetFullPath(candidate));
-                if (canonical.Length > 0)
+                if (canonical.Length > 0 && seen.Add(canonical))
                 {
                     roots.Add(canonical);
                 }
@@ -511,6 +564,370 @@ public sealed partial class TvCatalogService : IDisposable
         }
 
         return roots;
+    }
+
+    private static List<string> MergeNormalizedRoots(
+        IReadOnlyList<string> staticRoots,
+        IReadOnlyList<string> dynamicRoots)
+    {
+        if (dynamicRoots.Count == 0)
+        {
+            return [.. staticRoots];
+        }
+
+        var comparison = OperatingSystem.IsWindows()
+            ? StringComparer.OrdinalIgnoreCase
+            : StringComparer.Ordinal;
+        var seen = new HashSet<string>(staticRoots, comparison);
+        var merged = new List<string>(staticRoots.Count + dynamicRoots.Count);
+        merged.AddRange(staticRoots);
+        foreach (var root in dynamicRoots)
+        {
+            if (seen.Add(root))
+            {
+                merged.Add(root);
+            }
+        }
+
+        return merged;
+    }
+
+    private static List<string> ExpandAllowedRootsWithRealPaths(
+        IReadOnlyList<string> roots,
+        StringComparison comparison)
+    {
+        var comparer = comparison == StringComparison.OrdinalIgnoreCase
+            ? StringComparer.OrdinalIgnoreCase
+            : StringComparer.Ordinal;
+        var seen = new HashSet<string>(comparer);
+        var expanded = new List<string>(roots.Count);
+
+        foreach (var root in roots)
+        {
+            if (seen.Add(root))
+            {
+                expanded.Add(root);
+            }
+
+            try
+            {
+                if (Directory.Exists(root))
+                {
+                    var realRoot = NormalizeCanonicalRoot(ResolveCanonicalRealPath(root));
+                    if (realRoot.Length > 0 && seen.Add(realRoot))
+                    {
+                        expanded.Add(realRoot);
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            {
+                // Keep configured root as-is if real path cannot be inspected.
+            }
+        }
+
+        return expanded;
+    }
+
+    internal static string ResolveCanonicalRealPath(string fullPath, int depth = 0)
+    {
+        var normalized = Path.GetFullPath(fullPath);
+        if (depth >= 8)
+        {
+            return normalized;
+        }
+
+        var root = Path.GetPathRoot(normalized);
+        if (string.IsNullOrEmpty(root))
+        {
+            return normalized;
+        }
+
+        var comparison = OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+        var remainder = normalized[root.Length..];
+        var segments = remainder.Split(
+            [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar],
+            StringSplitOptions.RemoveEmptyEntries);
+
+        var current = root;
+        for (var i = 0; i < segments.Length; i++)
+        {
+            var isLast = i == segments.Length - 1;
+            current = Path.Combine(current, segments[i]);
+
+            FileSystemInfo info = isLast && File.Exists(current)
+                ? new FileInfo(current)
+                : new DirectoryInfo(current);
+
+            if (!info.Exists)
+            {
+                continue;
+            }
+
+            var target = info.ResolveLinkTarget(returnFinalTarget: true);
+            if (target is not null)
+            {
+                var resolvedTarget = Path.GetFullPath(target.FullName);
+                if (!string.Equals(resolvedTarget, current, comparison))
+                {
+                    current = ResolveCanonicalRealPath(resolvedTarget, depth + 1);
+                }
+            }
+        }
+
+        return Path.GetFullPath(current);
+    }
+
+    private async Task<IReadOnlyList<string>> GetQbitDynamicRootsAsync(
+        PluginConfiguration config,
+        CancellationToken cancellationToken)
+    {
+        var baseUrl = (config.TvQbitUrl ?? string.Empty).Trim().TrimEnd('/');
+        if (!Uri.TryCreate(baseUrl, UriKind.Absolute, out var baseUri)
+            || (baseUri.Scheme != Uri.UriSchemeHttp && baseUri.Scheme != Uri.UriSchemeHttps))
+        {
+            return [];
+        }
+
+        var rawApiKey = (config.TvQbitApiKey ?? string.Empty).Trim();
+        if (rawApiKey.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
+        {
+            rawApiKey = rawApiKey[7..].Trim();
+        }
+
+        var username = (config.TvQbitUsername ?? string.Empty).Trim();
+        var password = config.TvQbitPassword ?? string.Empty;
+        var cacheKey = ComputeQbitConfigFingerprint(baseUrl, rawApiKey, username, password);
+        var nowTicks = DateTime.UtcNow.Ticks;
+
+        lock (_qbitRootsSync)
+        {
+            if (string.Equals(_qbitDynamicRootsCache.Key, cacheKey, StringComparison.Ordinal)
+                && nowTicks < _qbitDynamicRootsCache.ExpiresAtTicks
+                && _qbitDynamicRootsCache.Roots is not null)
+            {
+                return _qbitDynamicRootsCache.Roots;
+            }
+        }
+
+        IReadOnlyList<string> fetched = [];
+        var succeeded = false;
+        try
+        {
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeoutCts.CancelAfter(QbitDynamicRootsRequestTimeout);
+            var token = timeoutCts.Token;
+
+            var client = (_httpClientFactory ?? CompanionHttpClientFactory.Shared).GetDirectClient();
+            string? cookieHeader = null;
+            if (string.IsNullOrEmpty(rawApiKey)
+                && (!string.IsNullOrEmpty(username) || !string.IsNullOrEmpty(password)))
+            {
+                cookieHeader = await LoginQbitAsync(client, baseUrl, username, password, token).ConfigureAwait(false);
+            }
+
+            var prefsJson = await GetQbitJsonAsync(client, $"{baseUrl}/api/v2/app/preferences", baseUrl, rawApiKey, cookieHeader, token).ConfigureAwait(false);
+            var categoriesJson = await GetQbitJsonAsync(client, $"{baseUrl}/api/v2/torrents/categories", baseUrl, rawApiKey, cookieHeader, token).ConfigureAwait(false);
+
+            if (prefsJson is not null || categoriesJson is not null)
+            {
+                fetched = ParseQbitPreferencesAndCategoriesRoots(prefsJson, categoriesJson);
+                succeeded = true;
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Could not query qBittorrent save paths for stream validation.");
+        }
+
+        var ttl = succeeded ? QbitDynamicRootsCacheTtl : QbitDynamicRootsErrorCacheTtl;
+        var expiresAt = DateTime.UtcNow.Add(ttl).Ticks;
+        lock (_qbitRootsSync)
+        {
+            _qbitDynamicRootsCache = (cacheKey, fetched, expiresAt);
+        }
+
+        return fetched;
+    }
+
+    private static string ComputeQbitConfigFingerprint(string baseUrl, string apiKey, string username, string password)
+    {
+        var raw = string.Join('\0', baseUrl, apiKey, username, password);
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(raw)));
+    }
+
+    private static async Task<string?> LoginQbitAsync(
+        HttpClient client,
+        string baseUrl,
+        string username,
+        string password,
+        CancellationToken cancellationToken)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/api/v2/auth/login")
+        {
+            Content = new FormUrlEncodedContent(
+            [
+                new KeyValuePair<string, string>("username", username),
+                new KeyValuePair<string, string>("password", password),
+            ]),
+        };
+        request.Headers.TryAddWithoutValidation("Referer", $"{baseUrl}/");
+
+        using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
+        {
+            return null;
+        }
+
+        if (response.Headers.TryGetValues("Set-Cookie", out var setCookies))
+        {
+            foreach (var header in setCookies)
+            {
+                if (string.IsNullOrWhiteSpace(header))
+                {
+                    continue;
+                }
+
+                var firstSegment = header.Split(';', 2)[0].Trim();
+                if (firstSegment.StartsWith("SID=", StringComparison.OrdinalIgnoreCase))
+                {
+                    return firstSegment;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private static async Task<string?> GetQbitJsonAsync(
+        HttpClient client,
+        string url,
+        string baseUrl,
+        string apiKey,
+        string? cookieHeader,
+        CancellationToken cancellationToken)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+        request.Headers.TryAddWithoutValidation("Referer", $"{baseUrl}/");
+        if (!string.IsNullOrEmpty(apiKey))
+        {
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+        }
+        else if (!string.IsNullOrEmpty(cookieHeader))
+        {
+            request.Headers.TryAddWithoutValidation("Cookie", cookieHeader);
+        }
+
+        using var response = await client.SendAsync(request, HttpCompletionOption.ResponseContentRead, cancellationToken).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
+        {
+            return null;
+        }
+
+        return await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    internal static IReadOnlyList<string> ParseQbitPreferencesAndCategoriesRoots(
+        string? prefsJson,
+        string? categoriesJson)
+    {
+        var roots = new List<string>();
+        string? defaultSavePath = null;
+
+        if (!string.IsNullOrWhiteSpace(prefsJson))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(prefsJson);
+                if (doc.RootElement.ValueKind == JsonValueKind.Object)
+                {
+                    if (doc.RootElement.TryGetProperty("save_path", out var savePathEl)
+                        && savePathEl.ValueKind == JsonValueKind.String)
+                    {
+                        var value = savePathEl.GetString()?.Trim();
+                        if (!string.IsNullOrWhiteSpace(value))
+                        {
+                            defaultSavePath = value;
+                            roots.Add(value);
+                        }
+                    }
+
+                    var tempEnabled = !doc.RootElement.TryGetProperty("temp_path_enabled", out var tempEnabledEl)
+                        || tempEnabledEl.ValueKind == JsonValueKind.True;
+                    if (tempEnabled
+                        && doc.RootElement.TryGetProperty("temp_path", out var tempPathEl)
+                        && tempPathEl.ValueKind == JsonValueKind.String)
+                    {
+                        var value = tempPathEl.GetString()?.Trim();
+                        if (!string.IsNullOrWhiteSpace(value))
+                        {
+                            roots.Add(value);
+                        }
+                    }
+                }
+            }
+            catch (JsonException)
+            {
+                // Ignore malformed preferences JSON.
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(categoriesJson))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(categoriesJson);
+                if (doc.RootElement.ValueKind == JsonValueKind.Object)
+                {
+                    foreach (var category in doc.RootElement.EnumerateObject())
+                    {
+                        if (category.Value.ValueKind != JsonValueKind.Object)
+                        {
+                            continue;
+                        }
+
+                        string? catPath = null;
+                        if (category.Value.TryGetProperty("savePath", out var savePathProp)
+                            && savePathProp.ValueKind == JsonValueKind.String)
+                        {
+                            catPath = savePathProp.GetString()?.Trim();
+                        }
+                        else if (category.Value.TryGetProperty("save_path", out var altProp)
+                            && altProp.ValueKind == JsonValueKind.String)
+                        {
+                            catPath = altProp.GetString()?.Trim();
+                        }
+
+                        if (string.IsNullOrWhiteSpace(catPath))
+                        {
+                            continue;
+                        }
+
+                        if (Path.IsPathFullyQualified(catPath))
+                        {
+                            roots.Add(catPath);
+                        }
+                        else if (!string.IsNullOrWhiteSpace(defaultSavePath)
+                            && !TvHandoffRegistry.HasParentTraversalSegment(catPath.Replace('\\', '/')))
+                        {
+                            roots.Add(Path.Combine(defaultSavePath, catPath));
+                        }
+                    }
+                }
+            }
+            catch (JsonException)
+            {
+                // Ignore malformed categories JSON.
+            }
+        }
+
+        return NormalizeAllowedRootList(roots);
     }
 
     private static string NormalizeCanonicalRoot(string canonicalPath)
@@ -803,6 +1220,19 @@ public sealed partial class TvCatalogService : IDisposable
                 }
 
                 if (resolvedAny && !allowedAny)
+                {
+                    return false;
+                }
+            }
+        }
+
+        if (checkCollectionChildren && item is Playlist playlist)
+        {
+            var children = GetPlaylistChildrenSafe(playlist, user);
+            if (children.Count > 0)
+            {
+                var allowedAny = children.Any(child => IsItemAllowedForUser(child, user, checkCollectionChildren: false));
+                if (!allowedAny)
                 {
                     return false;
                 }
@@ -2524,7 +2954,10 @@ public sealed partial class TvCatalogService : IDisposable
         }
         else if (item is Playlist playlistItem)
         {
-            var count = GetPlaylistChildrenSafe(playlistItem, user).Count;
+            var children = GetPlaylistChildrenSafe(playlistItem, user);
+            var count = HasParentalRestrictions(user)
+                ? children.Count(child => IsItemAllowedForUser(child, user, checkCollectionChildren: false))
+                : children.Count;
             target.ItemCount = count;
             subtitle = count.ToString(CultureInfo.InvariantCulture);
         }
@@ -4679,8 +5112,18 @@ public sealed partial class TvCatalogService : IDisposable
 
         if (video is not null)
         {
+            var isDvCodecTag = !string.IsNullOrWhiteSpace(video.CodecTag)
+                && (video.CodecTag.Equals("dvh1", StringComparison.OrdinalIgnoreCase)
+                    || video.CodecTag.Equals("dvhe", StringComparison.OrdinalIgnoreCase)
+                    || video.CodecTag.Equals("dva1", StringComparison.OrdinalIgnoreCase)
+                    || video.CodecTag.Equals("dvav", StringComparison.OrdinalIgnoreCase));
+            var isDvTitle = (!string.IsNullOrWhiteSpace(video.DisplayTitle) && DolbyVisionFileRegex().IsMatch(video.DisplayTitle))
+                || (!string.IsNullOrWhiteSpace(video.Title) && DolbyVisionFileRegex().IsMatch(video.Title));
+
             var isDv = video.DvProfile is > 0
                 || !string.IsNullOrWhiteSpace(video.VideoDoViTitle)
+                || isDvCodecTag
+                || isDvTitle
                 || video.VideoRangeType is VideoRangeType.DOVI
                     or VideoRangeType.DOVIWithHDR10
                     or VideoRangeType.DOVIWithHLG

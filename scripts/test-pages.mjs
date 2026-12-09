@@ -41,4 +41,19 @@ for (const marker of [
 ]) {
   assert(companion.includes(marker), `Companion page must include visual path builder marker ${marker}`);
 }
-console.log('PASS: Companion qBittorrent config load/save guards and visual path builder');
+assert(!companion.includes('placeholder="P:\\'), 'Companion page must use neutral non-Windows-only placeholders');
+assert(!companion.includes("placeholder = 'P:\\\\"), 'Companion path builder must use neutral placeholder');
+assert(!resolver.includes('placeholder="P:\\'), 'Resolver page must use neutral placeholder');
+const sampleFnMatch = companion.match(/function renderTemplateSample\(basePath, tpl, sample, leaf\) \{[\s\S]*?\n    \}/);
+assert(sampleFnMatch, 'Companion page must define renderTemplateSample');
+const renderTemplateSample = vm.runInNewContext(`(${sampleFnMatch[0]})`);
+const seriesSample = { year: '2026', original: 'VisionQuest', title: 'Квест Вижна', tmdb: '245927', isSeries: true };
+assert.equal(
+  renderTemplateSample('/media/shows', '({year}) {original_title}', seriesSample, 'VisionQuest (2026)/Season 1/S01E01.mkv'),
+  'Пример: /media/shows/(2026) VisionQuest/VisionQuest (2026)/Season 1/S01E01.mkv'
+);
+assert.equal(
+  renderTemplateSample('D:\\Shows', '({year}) {original_title}', seriesSample, 'VisionQuest (2026)/Season 1/S01E01.mkv'),
+  'Пример: D:\\Shows\\(2026) VisionQuest\\VisionQuest (2026)\\Season 1\\S01E01.mkv'
+);
+console.log('PASS: Companion qBittorrent config load/save guards, neutral paths, and visual path builder');
