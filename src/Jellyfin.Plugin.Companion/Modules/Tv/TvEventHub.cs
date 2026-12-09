@@ -57,7 +57,7 @@ public sealed class TvEventHub : IDisposable
     public static readonly TimeSpan DefaultDebounceInterval = TimeSpan.FromMilliseconds(450);
 
     private readonly TimeSpan _debounceInterval;
-    private readonly ConcurrentDictionary<Guid, Channel<TvEvent>> _subscribers = new();
+    private readonly ConcurrentDictionary<Guid, (Channel<TvEvent> Channel, Guid? UserId)> _subscribers = new();
     private readonly object _debounceLock = new();
     private readonly Dictionary<string, PendingScopeEvent> _pendingByScope = new(StringComparer.OrdinalIgnoreCase);
     private bool _disposed;
@@ -76,9 +76,10 @@ public sealed class TvEventHub : IDisposable
 
     internal int SubscriberCount => _subscribers.Count;
 
-    public TvEventSubscription Subscribe()
+    public TvEventSubscription Subscribe(Guid? userId = null)
     {
         var id = Guid.NewGuid();
+        var scopedUserId = userId.HasValue && userId.Value != Guid.Empty ? userId.Value : (Guid?)null;
         var channel = Channel.CreateBounded<TvEvent>(new BoundedChannelOptions(SubscriberChannelCapacity)
         {
             FullMode = BoundedChannelFullMode.DropOldest,
@@ -92,11 +93,11 @@ public sealed class TvEventHub : IDisposable
             return new TvEventSubscription(channel.Reader, static () => { });
         }
 
-        _subscribers[id] = channel;
+        _subscribers[id] = (channel, scopedUserId);
         return new TvEventSubscription(channel.Reader, () => Unsubscribe(id));
     }
 
-    public void Publish(string kind, string scope, Guid? itemId = null)
+    public void Publish(string kind, string scope, Guid? itemId = null, Guid? targetUserId = null)
     {
         if (string.IsNullOrWhiteSpace(kind) || string.IsNullOrWhiteSpace(scope) || Volatile.Read(ref _disposed))
         {
@@ -106,6 +107,7 @@ public sealed class TvEventHub : IDisposable
         var normalizedKind = kind.Trim();
         var normalizedScope = scope.Trim();
         var itemIdText = itemId.HasValue && itemId.Value != Guid.Empty ? itemId.Value.ToString("N") : null;
+        var scopedTargetUserId = targetUserId.HasValue && targetUserId.Value != Guid.Empty ? targetUserId.Value : (Guid?)null;
 
         if (_debounceInterval == TimeSpan.Zero)
         {
@@ -115,9 +117,13 @@ public sealed class TvEventHub : IDisposable
                 Scope = normalizedScope,
                 ItemId = itemIdText,
                 Timestamp = DateTimeOffset.UtcNow.ToString("O"),
-            });
+            }, scopedTargetUserId);
             return;
         }
+
+        var debounceKey = scopedTargetUserId.HasValue
+            ? $"{normalizedScope}:{scopedTargetUserId.Value:N}"
+            : normalizedScope;
 
         lock (_debounceLock)
         {
@@ -126,7 +132,7 @@ public sealed class TvEventHub : IDisposable
                 return;
             }
 
-            if (_pendingByScope.TryGetValue(normalizedScope, out var existing))
+            if (_pendingByScope.TryGetValue(debounceKey, out var existing))
             {
                 existing.Kind = normalizedKind;
                 existing.Timestamp = DateTimeOffset.UtcNow;
@@ -143,10 +149,11 @@ public sealed class TvEventHub : IDisposable
                 Kind = normalizedKind,
                 Scope = normalizedScope,
                 ItemId = itemIdText,
+                TargetUserId = scopedTargetUserId,
                 Timestamp = DateTimeOffset.UtcNow,
             };
-            pending.Timer = new Timer(OnDebounceElapsed, normalizedScope, _debounceInterval, Timeout.InfiniteTimeSpan);
-            _pendingByScope[normalizedScope] = pending;
+            pending.Timer = new Timer(OnDebounceElapsed, debounceKey, _debounceInterval, Timeout.InfiniteTimeSpan);
+            _pendingByScope[debounceKey] = pending;
         }
     }
 
@@ -172,16 +179,16 @@ public sealed class TvEventHub : IDisposable
 
         foreach (var pair in _subscribers)
         {
-            if (_subscribers.TryRemove(pair.Key, out var channel))
+            if (_subscribers.TryRemove(pair.Key, out var entry))
             {
-                channel.Writer.TryComplete();
+                entry.Channel.Writer.TryComplete();
             }
         }
     }
 
     private void OnDebounceElapsed(object? state)
     {
-        if (state is not string scope)
+        if (state is not string debounceKey)
         {
             return;
         }
@@ -194,9 +201,9 @@ public sealed class TvEventHub : IDisposable
                 return;
             }
 
-            if (_pendingByScope.TryGetValue(scope, out var pending))
+            if (_pendingByScope.TryGetValue(debounceKey, out var pending))
             {
-                _pendingByScope.Remove(scope);
+                _pendingByScope.Remove(debounceKey);
                 ready = pending;
             }
         }
@@ -213,22 +220,27 @@ public sealed class TvEventHub : IDisposable
             Scope = ready.Scope,
             ItemId = ready.ItemId,
             Timestamp = ready.Timestamp.ToString("O"),
-        });
+        }, ready.TargetUserId);
     }
 
-    private void Broadcast(TvEvent tvEvent)
+    private void Broadcast(TvEvent tvEvent, Guid? targetUserId)
     {
-        foreach (var channel in _subscribers.Values)
+        foreach (var entry in _subscribers.Values)
         {
-            channel.Writer.TryWrite(tvEvent);
+            if (targetUserId.HasValue && entry.UserId.HasValue && entry.UserId.Value != targetUserId.Value)
+            {
+                continue;
+            }
+
+            entry.Channel.Writer.TryWrite(tvEvent);
         }
     }
 
     private void Unsubscribe(Guid id)
     {
-        if (_subscribers.TryRemove(id, out var channel))
+        if (_subscribers.TryRemove(id, out var entry))
         {
-            channel.Writer.TryComplete();
+            entry.Channel.Writer.TryComplete();
         }
     }
 
@@ -237,6 +249,7 @@ public sealed class TvEventHub : IDisposable
         public string Kind { get; set; } = string.Empty;
         public string Scope { get; init; } = string.Empty;
         public string? ItemId { get; set; }
+        public Guid? TargetUserId { get; init; }
         public DateTimeOffset Timestamp { get; set; }
         public Timer? Timer { get; set; }
     }

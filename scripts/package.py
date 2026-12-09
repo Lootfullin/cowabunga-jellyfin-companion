@@ -12,6 +12,7 @@ version = version_node.text.strip()
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--dll', type=Path, default=root / 'src/Jellyfin.Plugin.Companion/bin/Release/net10.0/Jellyfin.Plugin.Companion.dll')
 parser.add_argument('--output', type=Path, default=root / 'artifacts')
+parser.add_argument('--changelog', default='')
 args = parser.parse_args()
 dll = args.dll
 if not dll.is_file():
@@ -19,7 +20,8 @@ if not dll.is_file():
 output = args.output
 output.mkdir(parents=True, exist_ok=True)
 archive = output / f'Cowabunga.Jellyfin.Companion_{version}_jellyfin-12.0.zip'
-metadata = dict(category='General', changelog='Add Jellyfin TV profiles discovery endpoint (/Cowabunga/Tv/v1/profiles) with user avatars, age-rating badges, and strict server-side parental control filtering across home, catalog, collections, search, and item cards.',
+changelog = args.changelog.strip() or f'Cowabunga Jellyfin Companion v{version}: Smart Resolver, Choose your Meta, Custom Artwork, and Cowabunga TV API.'
+metadata = dict(category='General', changelog=changelog,
     description='Media recognition, localized metadata and Cowabunga artwork with per-library controls.',
     guid='0a281de0-d3c8-43ef-bf2d-5fac17fbb8c6', name='Cowabunga Jellyfin Companion',
     overview='Smart Resolver, Choose your Meta and Custom Artwork in one plugin.', owner='Lootfullin',

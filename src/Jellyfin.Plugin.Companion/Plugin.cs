@@ -18,6 +18,7 @@ public sealed class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
     internal static ArtworkCoordinator? Images { get; set; }
     internal static RussianMetadata.CollectionNameSynchronizer? CollectionNames { get; set; }
     internal static Modules.Tv.TvHandoffRegistry? HandoffRegistry { get; set; }
+    internal static Modules.Tv.TvCatalogService? Catalog { get; set; }
     internal static CompanionModule[] BlockedModules { get; set; } = [];
     public Plugin(IApplicationPaths applicationPaths, IXmlSerializer xmlSerializer)
         : base(applicationPaths, xmlSerializer) => Instance = this;
@@ -66,6 +67,7 @@ public sealed class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
         Images?.InvalidateArtworkConfiguration();
         Policy?.Invalidate();
         Libraries?.Apply();
+        Catalog?.InvalidateCache();
     }
     public IEnumerable<PluginPageInfo> GetPages()
     {

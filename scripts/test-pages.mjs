@@ -5,6 +5,7 @@ const directory = new URL('../src/Jellyfin.Plugin.Companion/Web/', import.meta.u
 for (const name of ['Companion', 'Resolver', 'Metadata', 'Artwork']) {
   const html = fs.readFileSync(new URL(name + '.html', directory), 'utf8');
   assert(!html.includes('\uFFFD'), `${name}: corrupt UTF-8`);
+  assert(!html.includes('192.168.1.127'), `${name}: must not contain hardcoded personal LAN IP`);
   assert(html.includes('0a281de0-d3c8-43ef-bf2d-5fac17fbb8c6'), `${name}: plugin ID`);
   assert(!/(c61d7897-a923|a8f3c2e1-4b5d|6f2d1a54-9c6e)/.test(html), `${name}: legacy plugin ID`);
   for (const [, script] of html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/gi)) new vm.Script(script, { filename: name + '.html' });

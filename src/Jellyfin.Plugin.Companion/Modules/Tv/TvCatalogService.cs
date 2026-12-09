@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using Jellyfin.Data;
 using Jellyfin.Data.Enums;
+using Jellyfin.Data.Events;
 using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Database.Implementations.Enums;
 using Jellyfin.Plugin.Companion.Configuration;
@@ -86,6 +87,7 @@ public sealed partial class TvCatalogService : IDisposable
     private readonly TvEventHub? _eventHub;
     private readonly TvHandoffRegistry? _handoffRegistry;
     private readonly IChapterRepository? _chapterRepository;
+    private readonly IUserManager? _userManager;
 
     public TvCatalogService(
         ILibraryManager libraryManager,
@@ -99,7 +101,8 @@ public sealed partial class TvCatalogService : IDisposable
         ILogger<TvCatalogService> logger,
         TvEventHub? eventHub = null,
         TvHandoffRegistry? handoffRegistry = null,
-        IChapterRepository? chapterRepository = null)
+        IChapterRepository? chapterRepository = null,
+        IUserManager? userManager = null)
     {
         _libraryManager = libraryManager;
         _userDataManager = userDataManager;
@@ -113,12 +116,17 @@ public sealed partial class TvCatalogService : IDisposable
         _eventHub = eventHub;
         _handoffRegistry = handoffRegistry;
         _chapterRepository = chapterRepository;
+        _userManager = userManager;
 
         _libraryManager.ItemAdded += OnLibraryChanged;
         _libraryManager.ItemUpdated += OnLibraryChanged;
         _libraryManager.ItemRemoved += OnLibraryChanged;
         _userDataManager.UserDataSaved += OnUserDataSaved;
         _artworkIndex.IndexUpdated += OnArtworkIndexUpdated;
+        if (_userManager is not null)
+        {
+            _userManager.OnUserUpdated += OnUserUpdated;
+        }
     }
 
     public void Dispose()
@@ -133,6 +141,11 @@ public sealed partial class TvCatalogService : IDisposable
         _libraryManager.ItemRemoved -= OnLibraryChanged;
         _userDataManager.UserDataSaved -= OnUserDataSaved;
         _artworkIndex.IndexUpdated -= OnArtworkIndexUpdated;
+        if (_userManager is not null)
+        {
+            _userManager.OnUserUpdated -= OnUserUpdated;
+        }
+
         _cache.Clear();
         _technicalCache.Clear();
     }
@@ -180,6 +193,19 @@ public sealed partial class TvCatalogService : IDisposable
     }
 
     private void OnArtworkIndexUpdated(object? sender, EventArgs e) => InvalidateCache();
+
+    private void OnUserUpdated(object? sender, GenericEventArgs<User> e)
+    {
+        var userId = e?.Argument?.Id ?? Guid.Empty;
+        if (userId != Guid.Empty)
+        {
+            InvalidateCache(userId);
+        }
+        else
+        {
+            InvalidateCache();
+        }
+    }
 
     private CacheToken GetCacheToken(Guid userId) => new(
         Volatile.Read(ref _globalVersion),
@@ -887,13 +913,13 @@ public sealed partial class TvCatalogService : IDisposable
             .Take(clampedLimit)
             .ToArray();
 
-        var albumsRaw = _libraryManager.GetItemList(new InternalItemsQuery
+        var albumsRaw = (_libraryManager.GetItemList(new InternalItemsQuery
         {
             IncludeItemTypes = [BaseItemKind.MusicAlbum],
             Recursive = true,
             User = user,
             IsVirtualItem = false,
-        }) ?? [];
+        }) ?? []).Where(item => IsItemAllowedForUser(item, user)).ToList();
 
         var allAlbums = albumsRaw.OfType<MusicAlbum>().ToArray();
 
@@ -910,7 +936,7 @@ public sealed partial class TvCatalogService : IDisposable
                 Recursive = true,
                 User = user,
                 IsVirtualItem = false,
-            }) ?? []).OfType<Audio>().ToArray()
+            }) ?? []).OfType<Audio>().Where(track => IsItemAllowedForUser(track, user)).ToArray()
             : [];
 
         var albumStats = allAlbums.Length > 0
@@ -944,13 +970,13 @@ public sealed partial class TvCatalogService : IDisposable
             .Take(clampedLimit)
             .ToArray();
 
-        var playlistsRaw = _libraryManager.GetItemList(new InternalItemsQuery
+        var playlistsRaw = (_libraryManager.GetItemList(new InternalItemsQuery
         {
             IncludeItemTypes = [BaseItemKind.Playlist],
             Recursive = true,
             User = user,
             IsVirtualItem = false,
-        }) ?? [];
+        }) ?? []).Where(item => IsItemAllowedForUser(item, user)).ToList();
 
         var playlists = playlistsRaw
             .OfType<Playlist>()
@@ -1359,28 +1385,7 @@ public sealed partial class TvCatalogService : IDisposable
         PopulateSummary(card, item, user, userData, includePlayback: item is Movie or Episode or Audio, seriesCache, seasonCache, albumCache, artistCache);
 
         card.Plot = string.IsNullOrWhiteSpace(item.Overview) ? null : item.Overview;
-        card.Tagline = string.IsNullOrWhiteSpace(item.Tagline) ? null : item.Tagline;
-        card.Genres = item.Genres?.Where(g => !string.IsNullOrWhiteSpace(g)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray() ?? [];
-
-        var countries = item.ProductionLocations?
-            .Where(c => !string.IsNullOrWhiteSpace(c))
-            .Select(c => c.Trim())
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToArray();
-        if (countries is { Length: > 0 })
-        {
-            card.Countries = countries;
-        }
-
-        var studios = item.Studios?
-            .Where(s => !string.IsNullOrWhiteSpace(s))
-            .Select(s => s.Trim())
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToArray();
-        if (studios is { Length: > 0 })
-        {
-            card.Studios = studios;
-        }
+        card.Genres = ExtractDistinctStrings(item.Genres) ?? [];
 
         var ratings = new Dictionary<string, double>(StringComparer.Ordinal);
         if (item.CommunityRating is > 0)
@@ -1656,10 +1661,12 @@ public sealed partial class TvCatalogService : IDisposable
         {
             IncludeItemTypes = [BaseItemKind.Person],
             Recursive = true,
+            User = user,
             SearchTerm = trimmed,
             Limit = Math.Max(clampedLimit * 3, 60),
         }) ?? [];
 
+        var restrictedUser = HasParentalRestrictions(user);
         var people = peopleRaw
             .OfType<Person>()
             .Where(person => MatchesSearch(person, trimmed))
@@ -1667,15 +1674,13 @@ public sealed partial class TvCatalogService : IDisposable
             .ThenBy(person => person.Name, StringComparer.OrdinalIgnoreCase)
             .GroupBy(person => person.Name ?? string.Empty, StringComparer.OrdinalIgnoreCase)
             .Where(group => !string.IsNullOrWhiteSpace(group.Key))
+            .Select(group => group.OrderByDescending(p => p.HasImage(ImageType.Primary, 0)).First())
+            .Where(best => !restrictedUser || HasAllowedItemsForPerson(user, best))
             .Take(clampedLimit)
-            .Select(group =>
+            .Select(best => new TvPersonSummary
             {
-                var best = group.OrderByDescending(p => p.HasImage(ImageType.Primary, 0)).First();
-                return new TvPersonSummary
-                {
-                    Name = best.Name.Trim(),
-                    Portrait = _artworkResolver.ResolvePortrait(best),
-                };
+                Name = best.Name.Trim(),
+                Portrait = _artworkResolver.ResolvePortrait(best),
             })
             .ToArray();
 
@@ -1689,6 +1694,34 @@ public sealed partial class TvCatalogService : IDisposable
             Albums = albums,
             Artists = artists,
         };
+    }
+
+    private bool HasAllowedItemsForPerson(User user, Person person)
+    {
+        var query = new InternalItemsQuery
+        {
+            IncludeItemTypes = [BaseItemKind.Movie, BaseItemKind.Series],
+            Recursive = true,
+            User = user,
+            CollapseBoxSetItems = false,
+            IsVirtualItem = false,
+        };
+
+        if (person.Id != Guid.Empty)
+        {
+            query.PersonIds = [person.Id];
+        }
+        else if (!string.IsNullOrWhiteSpace(person.Name))
+        {
+            query.Person = person.Name.Trim();
+        }
+        else
+        {
+            return false;
+        }
+
+        var items = _libraryManager.GetItemList(query) ?? [];
+        return items.Any(item => IsItemAllowedForUser(item, user));
     }
 
     public TvPersonItemsResponse GetPersonItems(User user, string name, int limit = 40)
@@ -1765,7 +1798,7 @@ public sealed partial class TvCatalogService : IDisposable
         }
 
         var item = _libraryManager.GetItemById(itemId);
-        if (item is null)
+        if (item is null || !IsItemAllowedForUser(item, user))
         {
             return (null, 404, "Item not found.");
         }
@@ -1834,7 +1867,7 @@ public sealed partial class TvCatalogService : IDisposable
 
         _userDataManager.SaveUserData(user, item, userData, saveReason, cancellationToken);
         InvalidateCache(user.Id);
-        _eventHub?.Publish("playback_changed", "playback", item.Id);
+        _eventHub?.Publish("playback_changed", "playback", item.Id, user.Id);
 
         return (new TvPlaybackReportResponse
         {
@@ -1863,7 +1896,7 @@ public sealed partial class TvCatalogService : IDisposable
         }
 
         var item = _libraryManager.GetItemById(itemId);
-        if (item is null)
+        if (item is null || !IsItemAllowedForUser(item, user))
         {
             return (null, 404, "Item not found.");
         }
@@ -1906,7 +1939,7 @@ public sealed partial class TvCatalogService : IDisposable
 
         _userDataManager.SaveUserData(user, item, userData, saveReason, cancellationToken);
         InvalidateCache(user.Id);
-        _eventHub?.Publish("playback_changed", "playback", item.Id);
+        _eventHub?.Publish("playback_changed", "playback", item.Id, user.Id);
 
         return (new TvUserDataUpdateResponse
         {
@@ -2080,7 +2113,7 @@ public sealed partial class TvCatalogService : IDisposable
                     }
 
                     _eventHub?.Publish("library_changed", eventScope, targetItem.Id);
-        InvalidateCache();
+                    InvalidateCache();
                     _logger.LogInformation("Cowabunga TV API: queued item refresh for {ItemId} (parent {ParentId})", targetItem.Id, targetItem.ParentId);
                 }
                 else
@@ -2497,11 +2530,21 @@ public sealed partial class TvCatalogService : IDisposable
         }
         else if (item is BoxSet boxSetItem)
         {
-            var linkedIds = (boxSetItem.LinkedChildren ?? [])
+            var restricted = HasParentalRestrictions(user);
+            var linkedGuids = (boxSetItem.LinkedChildren ?? [])
                 .Where(link => link.ItemId.HasValue && link.ItemId.Value != Guid.Empty)
-                .Select(link => link.ItemId!.Value.ToString("N"))
-                .Distinct(StringComparer.Ordinal)
-                .ToArray();
+                .Select(link => link.ItemId!.Value)
+                .Distinct();
+            if (restricted)
+            {
+                linkedGuids = linkedGuids.Where(id =>
+                {
+                    var child = _libraryManager.GetItemById(id);
+                    return child is not null && IsItemAllowedForUser(child, user, checkCollectionChildren: false);
+                });
+            }
+
+            var linkedIds = linkedGuids.Select(id => id.ToString("N")).ToArray();
             if (linkedIds.Length > 0)
             {
                 target.ItemIds = linkedIds;
@@ -2716,7 +2759,7 @@ public sealed partial class TvCatalogService : IDisposable
             IsMissing = false,
         }) ?? [])
             .OfType<Episode>()
-            .Where(ep => ep.SeriesId == Guid.Empty || ep.SeriesId == seriesId)
+            .Where(ep => (ep.SeriesId == Guid.Empty || ep.SeriesId == seriesId) && IsItemAllowedForUser(ep, user))
             .ToArray();
 
         return episodes;
@@ -3129,13 +3172,13 @@ public sealed partial class TvCatalogService : IDisposable
 
     private TvCatalogResponse GetMusicGenresCatalog(User user, int offset, int limit)
     {
-        var albums = _libraryManager.GetItemList(new InternalItemsQuery
+        var albums = (_libraryManager.GetItemList(new InternalItemsQuery
         {
             IncludeItemTypes = [BaseItemKind.MusicAlbum],
             Recursive = true,
             User = user,
             IsVirtualItem = false,
-        }) ?? [];
+        }) ?? []).Where(item => IsItemAllowedForUser(item, user)).ToArray();
 
         var counts = CountFacets(albums, item => item.Genres ?? []);
         var genres = counts
@@ -3185,13 +3228,13 @@ public sealed partial class TvCatalogService : IDisposable
 
     private TvCatalogResponse GetMusicYearsFacetCatalog(User user, int offset, int limit)
     {
-        var albums = _libraryManager.GetItemList(new InternalItemsQuery
+        var albums = (_libraryManager.GetItemList(new InternalItemsQuery
         {
             IncludeItemTypes = [BaseItemKind.MusicAlbum],
             Recursive = true,
             User = user,
             IsVirtualItem = false,
-        }) ?? [];
+        }) ?? []).Where(item => IsItemAllowedForUser(item, user)).ToArray();
 
         return BuildYearFacetResponse("music_years", albums, offset, limit);
     }
@@ -3694,6 +3737,7 @@ public sealed partial class TvCatalogService : IDisposable
         }
 
         var ordered = tracks
+            .Where(t => IsItemAllowedForUser(t, user))
             .OrderBy(t => t.ParentIndexNumber ?? 1)
             .ThenBy(t => t.IndexNumber ?? int.MaxValue)
             .ThenBy(t => t.Name, StringComparer.OrdinalIgnoreCase)
@@ -3744,7 +3788,7 @@ public sealed partial class TvCatalogService : IDisposable
             IsVirtualItem = false,
         }) ?? [])
             .OfType<MusicAlbum>()
-            .Where(album => MatchesArtist(album, artist))
+            .Where(album => IsItemAllowedForUser(album, user) && MatchesArtist(album, artist))
             .OrderByDescending(album => album.ProductionYear ?? album.PremiereDate?.Year ?? 0)
             .ThenBy(album => album.Name, StringComparer.OrdinalIgnoreCase)
             .ToArray();
@@ -3872,7 +3916,7 @@ public sealed partial class TvCatalogService : IDisposable
             ParentId = series.Id,
             User = user,
             IsVirtualItem = false,
-        }) ?? []).OfType<Season>().ToArray();
+        }) ?? []).OfType<Season>().Where(season => IsItemAllowedForUser(season, user)).ToArray();
 
         if (seasons.Length == 0)
         {
@@ -3887,7 +3931,7 @@ public sealed partial class TvCatalogService : IDisposable
             User = user,
             IsVirtualItem = false,
             IsMissing = false,
-        }) ?? []).OfType<Episode>().ToArray();
+        }) ?? []).OfType<Episode>().Where(ep => IsItemAllowedForUser(ep, user)).ToArray();
 
         var countsBySeasonId = new Dictionary<Guid, int>();
         var countsBySeasonNumber = new Dictionary<int, int>();

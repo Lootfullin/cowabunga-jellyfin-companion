@@ -313,7 +313,7 @@ public sealed class TvController : ControllerBase
                 return;
             }
 
-            using var subscription = _eventHub.Subscribe();
+            using var subscription = _eventHub.Subscribe(user.Id);
             var reader = subscription.Reader;
 
             while (!ct.IsCancellationRequested)

@@ -114,7 +114,7 @@
       </div>
       <h2>qBittorrent для Cowabunga TV</h2>
       <p class="fieldDescription">Укажите qBittorrent один раз здесь — приставки Cowabunga TV в доме смогут автоматически подтягивать эти параметры без набора на экране ТВ (детским профилям данные не передаются).</p>
-      <div class="inputContainer"><label class="inputLabel" for="TvQbitUrl">Адрес WebUI qBittorrent</label><input is="emby-input" type="text" id="TvQbitUrl" placeholder="http://192.168.1.127:8080"></div>
+      <div class="inputContainer"><label class="inputLabel" for="TvQbitUrl">Адрес WebUI qBittorrent</label><input is="emby-input" type="text" id="TvQbitUrl" placeholder="http://192.168.1.100:8080"></div>
       <div class="inputContainer"><label class="inputLabel" for="TvQbitApiKey">API-ключ (qBittorrent 5.2+, необязательно)</label><input is="emby-input" type="password" id="TvQbitApiKey" autocomplete="off"></div>
       <div class="inputContainer"><label class="inputLabel" for="TvQbitUsername">Логин (если без API-ключа)</label><input is="emby-input" type="text" id="TvQbitUsername" autocomplete="off"></div>
       <div class="inputContainer"><label class="inputLabel" for="TvQbitPassword">Пароль (если без API-ключа)</label><input is="emby-input" type="password" id="TvQbitPassword" autocomplete="off"></div>
@@ -186,7 +186,7 @@
       <div class="checkboxContainer" style="margin-top:1em"><label><input is="emby-checkbox" type="checkbox" id="TvQbitAskFolder"><span>Спрашивать папку или категорию на ТВ перед началом скачивания</span></label></div>
       <p class="fieldDescription">Потоковое воспроизведение загрузок работает автоматически через сервер — дополнительно настраивать SMB или сетевые пути не требуется.</p>
       <details style="margin:0.8em 0 1.2em">
-        <summary style="cursor:pointer;opacity:.8">Дополнительно: явный путь на приставке (если не используется таблица выше)</summary>
+        <summary style="cursor:pointer;opacity:.8">Дополнительно: явный путь на приставке (если не включён режим SMB / NFS выше)</summary>
         <div class="inputContainer" style="margin-top:.8em"><label class="inputLabel" for="TvQbitClientPath">Явный путь на ТВ-приставке (необязательно)</label><input is="emby-input" type="text" id="TvQbitClientPath" placeholder="smb://nas/Media/Downloads"></div>
       </details>
       <button is="emby-button" type="submit" class="raised button-submit block"><span>Сохранить настройки</span></button>
@@ -237,7 +237,7 @@
     }
     function defaultSmbHost() {
       const host = (window.location && window.location.hostname) ? window.location.hostname : '';
-      return (!host || host === 'localhost' || host === '127.0.0.1' || host === '::1') ? '192.168.1.127' : host;
+      return (!host || host === 'localhost' || host === '127.0.0.1' || host === '::1') ? '192.168.1.100' : host;
     }
     function setDetectStatus(text) {
       const el = page.querySelector('#TvPathDetectStatus');

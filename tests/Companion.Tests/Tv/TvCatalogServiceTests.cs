@@ -226,7 +226,7 @@ public sealed class TvCatalogServiceTests
         var okResult = Assert.IsType<OkObjectResult>((await controller.GetStatus()).Result);
         var status = Assert.IsType<TvStatusResponse>(okResult.Value);
         Assert.Equal(1, status.ApiVersion);
-        Assert.Equal("1.5.7", status.CompanionVersion);
+        Assert.Equal("1.5.8", status.CompanionVersion);
         Assert.True(status.Enabled);
         Assert.Equal("srv-12345", status.ServerId);
         Assert.Equal(admin.Id.ToString("N"), status.UserId);

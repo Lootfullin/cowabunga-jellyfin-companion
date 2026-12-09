@@ -33,6 +33,7 @@ internal sealed class CompanionTestContext : IDisposable
         CompanionPlugin.Images = null;
         CompanionPlugin.CollectionNames = null;
         CompanionPlugin.HandoffRegistry = null;
+        CompanionPlugin.Catalog = null;
         CompanionPlugin.BlockedModules = [];
     }
     public void Dispose()
@@ -41,6 +42,7 @@ internal sealed class CompanionTestContext : IDisposable
         CompanionPlugin.Images = null;
         CompanionPlugin.CollectionNames = null;
         CompanionPlugin.HandoffRegistry = null;
+        CompanionPlugin.Catalog = null;
         CompanionPlugin.Libraries = null;
         CompanionPlugin.BlockedModules = [];
         if (Directory.Exists(Root)) Directory.Delete(Root, true);

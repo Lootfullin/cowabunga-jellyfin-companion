@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using System.Text.Json;
 using Jellyfin.Data.Enums;
+using Jellyfin.Data.Events;
 using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Database.Implementations.Enums;
 using Jellyfin.Plugin.Companion.Configuration;
@@ -673,7 +674,7 @@ public sealed class TvCatalogExpandedTests
         var adminOk = Assert.IsType<OkObjectResult>((await adminController.GetDiagnostics()).Result);
         var adminDiag = Assert.IsType<TvDiagnosticsResponse>(adminOk.Value);
         Assert.Equal(1, adminDiag.ApiVersion);
-        Assert.Equal("1.5.7", adminDiag.CompanionVersion);
+        Assert.Equal("1.5.8", adminDiag.CompanionVersion);
         Assert.Equal("srv-99999", adminDiag.ServerId);
         Assert.Equal("Admin", adminDiag.UserName);
         Assert.True(adminDiag.IsAdministrator);
@@ -1560,5 +1561,185 @@ public sealed class TvCatalogExpandedTests
         var tracksNoPlayback = Assert.IsType<OkObjectResult>((await controller.GetCatalog("tracks", includePlayback: false)).Result);
         var trackNoPlayback = Assert.Single(Assert.IsType<TvCatalogResponse>(tracksNoPlayback.Value).Items);
         Assert.Null(trackNoPlayback.Playback);
+    }
+
+    [Fact]
+    public void CacheInvalidatesImmediatelyOnUserUpdatedAndPluginConfigurationUpdate()
+    {
+        using var context = new CompanionTestContext();
+        var user = CreateUser("Kid");
+        BaseItem.LibraryManager = context.Manager.Object;
+
+        var userData = new Mock<IUserDataManager>();
+        var mediaSources = new Mock<IMediaSourceManager>();
+        mediaSources.Setup(m => m.GetMediaStreams(It.IsAny<Guid>())).Returns([]);
+        var providerManager = new Mock<IProviderManager>();
+        var fileSystem = new Mock<IFileSystem>();
+        var appHost = new Mock<IServerApplicationHost>();
+        appHost.SetupGet(h => h.SystemId).Returns("srv-99999");
+        var artworkIndex = new ArtworkIndex(
+            NullLogger<ArtworkIndex>.Instance,
+            new Mock<IHttpClientFactory>().Object,
+            context.Manager.Object);
+        var resolver = new TvArtworkResolver(artworkIndex, null, context.Manager.Object);
+        var userManager = new Mock<IUserManager>();
+
+        using var service = new TvCatalogService(
+            context.Manager.Object,
+            userData.Object,
+            mediaSources.Object,
+            providerManager.Object,
+            fileSystem.Object,
+            appHost.Object,
+            artworkIndex,
+            resolver,
+            NullLogger<TvCatalogService>.Instance,
+            userManager: userManager.Object);
+
+        CompanionPlugin.Catalog = service;
+
+        var adultMovie = new Movie
+        {
+            Id = Guid.NewGuid(),
+            Name = "Deadpool",
+            ProductionYear = 2016,
+            OfficialRating = "18+",
+        };
+        var movieQueries = 0;
+        context.Manager.Setup(m => m.GetItemList(It.Is<InternalItemsQuery>(q => q.IncludeItemTypes.Contains(BaseItemKind.Movie))))
+            .Returns(() =>
+            {
+                movieQueries++;
+                return [adultMovie];
+            });
+
+        // Initially unrestricted -> 1 movie cached
+        Assert.Single(service.GetCatalog(user, "movies")!.Items);
+        Assert.Equal(1, movieQueries);
+        Assert.Single(service.GetCatalog(user, "movies")!.Items);
+        Assert.Equal(1, movieQueries);
+
+        // Admin restricts user to 6+ and OnUserUpdated fires -> cache invalidates immediately
+        user.MaxParentalRatingScore = 6;
+        userManager.Raise(u => u.OnUserUpdated += null, userManager.Object, new GenericEventArgs<User>(user));
+        Assert.Empty(service.GetCatalog(user, "movies")!.Items);
+        Assert.Equal(2, movieQueries);
+
+        // Admin updates plugin configuration (e.g. TvPathMappings) -> cache invalidates immediately
+        context.Plugin.UpdateConfiguration(context.Config);
+        Assert.Empty(service.GetCatalog(user, "movies")!.Items);
+        Assert.Equal(3, movieQueries);
+    }
+
+    [Fact]
+    public void KidsRestrictionsGuardPlaybackMutationMusicEpisodesBoxSetAndUserScopedSse()
+    {
+        using var context = new CompanionTestContext();
+        var adult = CreateUser("Adult", isAdmin: true);
+        var kid = CreateUser("Kid");
+        kid.MaxParentalRatingScore = 6;
+        kid.Preferences.Add(new Preference(PreferenceKind.BlockedTags, "explicit"));
+
+        var (service, _, userData, _, _, eventHub, _) = CreateHarness(context, kid);
+        using var _hub = eventHub;
+
+        var adultMovie = new Movie { Id = Guid.NewGuid(), Name = "Deadpool", OfficialRating = "18+", ProductionYear = 2016 };
+        var kidsMovie = new Movie { Id = Guid.NewGuid(), Name = "Totoro", OfficialRating = "0+", ProductionYear = 1988 };
+        var boxSet = new BoxSet
+        {
+            Id = Guid.NewGuid(),
+            Name = "Mixed Collection",
+            LinkedChildren = [new LinkedChild { ItemId = kidsMovie.Id }, new LinkedChild { ItemId = adultMovie.Id }],
+        };
+
+        var artist = new MusicArtist { Id = Guid.NewGuid(), Name = "Mixed Artist" };
+        var cleanAlbum = new MusicAlbum { Id = Guid.NewGuid(), Name = "Lullabies", ProductionYear = 2020, Genres = ["Kids"], ParentId = artist.Id, AlbumArtists = ["Mixed Artist"] };
+        var explicitAlbum = new MusicAlbum { Id = Guid.NewGuid(), Name = "Parental Advisory", ProductionYear = 2021, Genres = ["ExplicitRap"], Tags = ["explicit"], ParentId = artist.Id, AlbumArtists = ["Mixed Artist"] };
+        var cleanTrack = new Audio { Id = Guid.NewGuid(), Name = "Clean Song", ParentId = cleanAlbum.Id, IndexNumber = 1, Path = "/m/1.flac" };
+        var explicitTrack = new Audio { Id = Guid.NewGuid(), Name = "Explicit Song", ParentId = cleanAlbum.Id, IndexNumber = 2, Tags = ["explicit"], Path = "/m/2.flac" };
+        var explicitPlaylist = new TestPlaylist([explicitTrack]) { Id = Guid.NewGuid(), Name = "Explicit Mix", Tags = ["explicit"] };
+
+        var series = new Series { Id = Guid.NewGuid(), Name = "Family Show", OfficialRating = "6+" };
+        var season = new Season { Id = Guid.NewGuid(), Name = "Season 1", SeriesId = series.Id, IndexNumber = 1 };
+        var safeEp = new Episode { Id = Guid.NewGuid(), Name = "Safe Ep", SeriesId = series.Id, SeasonId = season.Id, ParentIndexNumber = 1, IndexNumber = 1, OfficialRating = "6+" };
+        var adultEp = new Episode { Id = Guid.NewGuid(), Name = "Adult Ep", SeriesId = series.Id, SeasonId = season.Id, ParentIndexNumber = 1, IndexNumber = 2, OfficialRating = "18+" };
+
+        var adultActor = new Person { Id = Guid.NewGuid(), Name = "Adult Only Actor" };
+
+        context.Manager.Setup(m => m.GetItemById(adultMovie.Id)).Returns(adultMovie);
+        context.Manager.Setup(m => m.GetItemById(kidsMovie.Id)).Returns(kidsMovie);
+        context.Manager.Setup(m => m.GetItemById(boxSet.Id)).Returns(boxSet);
+        context.Manager.Setup(m => m.GetItemById(artist.Id)).Returns(artist);
+        context.Manager.Setup(m => m.GetItemById(cleanAlbum.Id)).Returns(cleanAlbum);
+        context.Manager.Setup(m => m.GetItemById(series.Id)).Returns(series);
+        context.Manager.Setup(m => m.GetItemById(season.Id)).Returns(season);
+
+        context.Manager.Setup(m => m.GetItemList(It.IsAny<InternalItemsQuery>()))
+            .Returns((InternalItemsQuery q) =>
+            {
+                if (q.IncludeItemTypes.Contains(BaseItemKind.Person))
+                {
+                    return [adultActor];
+                }
+
+                if (q.PersonIds is { Length: > 0 } && q.PersonIds.Contains(adultActor.Id))
+                {
+                    return [adultMovie];
+                }
+
+                var list = new List<BaseItem>();
+                if (q.IncludeItemTypes.Contains(BaseItemKind.Movie)) list.AddRange([adultMovie, kidsMovie]);
+                if (q.IncludeItemTypes.Contains(BaseItemKind.BoxSet)) list.Add(boxSet);
+                if (q.IncludeItemTypes.Contains(BaseItemKind.MusicAlbum)) list.AddRange([cleanAlbum, explicitAlbum]);
+                if (q.IncludeItemTypes.Contains(BaseItemKind.Audio)) list.AddRange([cleanTrack, explicitTrack]);
+                if (q.IncludeItemTypes.Contains(BaseItemKind.Playlist)) list.Add(explicitPlaylist);
+                if (q.IncludeItemTypes.Contains(BaseItemKind.Series)) list.Add(series);
+                if (q.IncludeItemTypes.Contains(BaseItemKind.Season)) list.Add(season);
+                if (q.IncludeItemTypes.Contains(BaseItemKind.Episode)) list.AddRange([safeEp, adultEp]);
+                return list;
+            });
+
+        // 1. ReportPlayback & UpdateUserData reject restricted 18+ movie for kids
+        var (_, pbCode, _) = service.ReportPlayback(kid, new TvPlaybackReportRequest { ItemId = adultMovie.Id.ToString("N"), Event = "start", PositionSeconds = 60, RuntimeSeconds = 6000 }, CancellationToken.None);
+        Assert.Equal(404, pbCode);
+        var (_, udCode, _) = service.UpdateUserData(kid, adultMovie.Id, new TvUserDataUpdateRequest { Favorite = true }, CancellationToken.None);
+        Assert.Equal(404, udCode);
+        userData.Verify(u => u.SaveUserData(kid, adultMovie, It.IsAny<UserItemData>(), It.IsAny<UserDataSaveReason>(), It.IsAny<CancellationToken>()), Times.Never);
+
+        // 2. Home, music facets, artist card, and album card exclude explicit-tagged music & playlists
+        var home = service.GetHome(kid);
+        Assert.Equal(["Lullabies"], home.Shelves.LatestAlbums.Select(a => a.Title).ToArray());
+        Assert.Empty(home.Shelves.Playlists);
+        Assert.Equal(["Kids"], service.GetCatalog(kid, "music_genres")!.Items.Select(g => g.Title).ToArray());
+        Assert.Equal(["2020"], service.GetCatalog(kid, "music_years")!.Items.Select(y => y.Title).ToArray());
+        Assert.Equal(["Lullabies"], service.GetCard(kid, artist.Id)!.Albums!.Select(a => a.Title).ToArray());
+        Assert.Equal(["Clean Song"], service.GetCard(kid, cleanAlbum.Id)!.Tracks!.Select(t => t.Title).ToArray());
+
+        // 3. Series card Seasons count & NextEpisode exclude 18+ episode
+        userData.Setup(u => u.GetUserData(kid, safeEp)).Returns(new UserItemData { Key = safeEp.Id.ToString("N"), Played = true });
+        var seriesCard = service.GetCard(kid, series.Id)!;
+        Assert.Equal(1, Assert.Single(seriesCard.Seasons!).EpisodeCount);
+        Assert.Null(seriesCard.NextEpisode);
+
+        // 4. BoxSet ItemIds excludes 18+ child ID for kids
+        var colItem = Assert.Single(service.GetCatalog(kid, "collections")!.Items);
+        Assert.Equal([kidsMovie.Id.ToString("N")], colItem.ItemIds);
+
+        // 5. Search People hides actors with zero allowed titles for kids
+        Assert.Empty(service.Search(kid, "Adult Only").People);
+
+        // 6. SSE playback_changed is scoped to owning user (never leaks adult's playback to kids subscriber)
+        using var adultSub = eventHub.Subscribe(adult.Id);
+        using var kidSub = eventHub.Subscribe(kid.Id);
+        var (_, adultPbCode, _) = service.ReportPlayback(adult, new TvPlaybackReportRequest { ItemId = adultMovie.Id.ToString("N"), Event = "progress", PositionSeconds = 120, RuntimeSeconds = 6000 }, CancellationToken.None);
+        Assert.Equal(200, adultPbCode);
+        Assert.True(adultSub.Reader.TryRead(out var adultEv));
+        Assert.Equal("playback_changed", adultEv!.Kind);
+        Assert.False(kidSub.Reader.TryRead(out _));
+
+        // Global library_changed still reaches both subscribers
+        eventHub.Publish("library_changed", "video", kidsMovie.Id);
+        Assert.True(adultSub.Reader.TryRead(out _));
+        Assert.True(kidSub.Reader.TryRead(out _));
     }
 }

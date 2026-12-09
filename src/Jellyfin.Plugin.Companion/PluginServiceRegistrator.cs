@@ -60,7 +60,7 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
 
 internal sealed class CompanionStartup(LibraryPolicy policy, LibraryConfigurator configurator, ArtworkCoordinator images,
     LegacyMigration migration, IServerApplicationHost applicationHost, ILogger<CompanionStartup> logger,
-    CollectionNameSynchronizer collectionNames, TvHandoffRegistry handoffRegistry) : BackgroundService
+    CollectionNameSynchronizer collectionNames, TvHandoffRegistry handoffRegistry, TvCatalogService catalog) : BackgroundService
 {
     public override Task StartAsync(CancellationToken cancellationToken)
     {
@@ -69,6 +69,7 @@ internal sealed class CompanionStartup(LibraryPolicy policy, LibraryConfigurator
         CompanionPlugin.Images = images;
         CompanionPlugin.CollectionNames = collectionNames;
         CompanionPlugin.HandoffRegistry = handoffRegistry;
+        CompanionPlugin.Catalog = catalog;
         collectionNames.Start();
         CompanionPlugin.BlockedModules = migration.BlockedModules();
         return base.StartAsync(cancellationToken);
@@ -95,6 +96,7 @@ internal sealed class CompanionStartup(LibraryPolicy policy, LibraryConfigurator
         CompanionPlugin.Images = null;
         CompanionPlugin.CollectionNames = null;
         CompanionPlugin.HandoffRegistry = null;
+        CompanionPlugin.Catalog = null;
         collectionNames.Dispose();
     }
 }
