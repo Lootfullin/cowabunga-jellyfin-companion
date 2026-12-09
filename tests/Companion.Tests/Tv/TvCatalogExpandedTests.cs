@@ -1917,27 +1917,73 @@ public sealed class TvCatalogExpandedTests
     {
         var movie = new Movie { Id = Guid.NewGuid(), Name = "Severance", Path = "/media/shows/Severance/S01E01.mkv", Container = "mkv" };
 
-        var dvOnly = TvCatalogService.ExtractTechnicalFromStreams(
+        // Dolby Vision Profile 5 (DV-only, no HDR10 fallback)
+        var dvP5 = TvCatalogService.ExtractTechnicalFromStreams(
             movie,
-            [new MediaStream { Type = MediaStreamType.Video, Width = 3840, Height = 2160, VideoRangeType = VideoRangeType.DOVI }]);
-        Assert.Equal("Dolby Vision", dvOnly.DolbyVision);
-        Assert.Null(dvOnly.Hdr);
-        Assert.Contains("Dolby Vision", TvCatalogService.FormatMediaSourceLabel(dvOnly, null, null));
+            [new MediaStream
+            {
+                Type = MediaStreamType.Video,
+                Width = 3840,
+                Height = 2160,
+                DvProfile = 5,
+                DvVersionMajor = 1,
+                DvVersionMinor = 0,
+                RpuPresentFlag = 1,
+                BlPresentFlag = 1,
+                DvBlSignalCompatibilityId = 0,
+            }]);
+        Assert.Equal("Dolby Vision P5", dvP5.DolbyVision);
+        Assert.Null(dvP5.Hdr);
+        Assert.Contains("Dolby Vision P5", TvCatalogService.FormatMediaSourceLabel(dvP5, null, null));
 
+        // Dolby Vision Profile 8.2 (DV + SDR)
         var dvSdr = TvCatalogService.ExtractTechnicalFromStreams(
             movie,
-            [new MediaStream { Type = MediaStreamType.Video, Width = 3840, Height = 2160, VideoRangeType = VideoRangeType.DOVIWithSDR, DvProfile = 5 }]);
-        Assert.Equal("Dolby Vision P5", dvSdr.DolbyVision);
+            [new MediaStream
+            {
+                Type = MediaStreamType.Video,
+                Width = 3840,
+                Height = 2160,
+                DvProfile = 8,
+                DvVersionMajor = 1,
+                DvVersionMinor = 0,
+                RpuPresentFlag = 1,
+                BlPresentFlag = 1,
+                DvBlSignalCompatibilityId = 2,
+            }]);
+        Assert.Equal("Dolby Vision P8", dvSdr.DolbyVision);
         Assert.Null(dvSdr.Hdr);
 
+        // MP4/MOV Dolby Vision codec tag without DvProfile
         var dvCodecTag = TvCatalogService.ExtractTechnicalFromStreams(
             movie,
             [new MediaStream { Type = MediaStreamType.Video, Width = 3840, Height = 2160, CodecTag = "dvh1" }]);
         Assert.Equal("Dolby Vision", dvCodecTag.DolbyVision);
+        Assert.Null(dvCodecTag.Hdr);
 
+        // Stream title fallback without DvProfile
+        var dvTitle = TvCatalogService.ExtractTechnicalFromStreams(
+            movie,
+            [new MediaStream { Type = MediaStreamType.Video, Width = 3840, Height = 2160, Title = "4K Dolby Vision" }]);
+        Assert.Equal("Dolby Vision", dvTitle.DolbyVision);
+
+        // Dolby Vision Profile 8.1 (DV + HDR10)
         var dvHdr10 = TvCatalogService.ExtractTechnicalFromStreams(
             movie,
-            [new MediaStream { Type = MediaStreamType.Video, Width = 3840, Height = 2160, VideoRangeType = VideoRangeType.DOVIWithHDR10, DvProfile = 8 }]);
+            [new MediaStream
+            {
+                Type = MediaStreamType.Video,
+                Width = 3840,
+                Height = 2160,
+                ColorTransfer = "smpte2084",
+                ColorPrimaries = "bt2020",
+                DvProfile = 8,
+                DvVersionMajor = 1,
+                DvVersionMinor = 0,
+                RpuPresentFlag = 1,
+                BlPresentFlag = 1,
+                DvBlSignalCompatibilityId = 1,
+            }]);
         Assert.Equal("Dolby Vision P8", dvHdr10.DolbyVision);
         Assert.Equal("HDR10", dvHdr10.Hdr);
     }
